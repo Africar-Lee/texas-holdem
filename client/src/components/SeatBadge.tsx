@@ -1,4 +1,4 @@
-import { Bot, Crown, WifiOff, UserX } from "lucide-react";
+import { Bot, Crown, LogOut, WifiOff, UserX } from "lucide-react";
 import type { PublicPlayerView } from "@holdem/shared";
 import { PlayingCard } from "./PlayingCard";
 
@@ -15,6 +15,10 @@ interface SeatBadgeProps {
   canKick: boolean;
   fourColor: boolean;
   compact?: boolean;
+  /** Part of the card keys so a fresh deal re-mounts (and re-animates) the cards. */
+  handNumber: number;
+  /** Own action sent but not yet confirmed by the server (shown optimistically). */
+  pendingLabel?: string;
   onKick?: (playerId: string) => void;
 }
 
@@ -31,6 +35,8 @@ export function SeatBadge({
   canKick,
   fourColor,
   compact = false,
+  handNumber,
+  pendingLabel,
   onKick,
 }: SeatBadgeProps) {
   if (!player) {
@@ -64,7 +70,7 @@ export function SeatBadge({
         {player.holeCards && player.holeCards.length > 0 ? (
           player.holeCards.map((c, idx) => (
             <PlayingCard
-              key={`${player.playerId}-card-${idx}`}
+              key={`${player.playerId}-${handNumber}-card-${idx}`}
               card={c}
               size={isSelf ? "lg" : "sm"}
               highlight={isWinner}
@@ -73,8 +79,8 @@ export function SeatBadge({
           ))
         ) : player.hasCards ? (
           <>
-            <PlayingCard faceDown size="xs" />
-            <PlayingCard faceDown size="xs" />
+            <PlayingCard key={`${player.playerId}-${handNumber}-back-0`} faceDown size="xs" />
+            <PlayingCard key={`${player.playerId}-${handNumber}-back-1`} faceDown size="xs" />
           </>
         ) : null}
       </div>
@@ -109,10 +115,16 @@ export function SeatBadge({
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            {!player.connected && (
-              <span title="已断线，等待重连">
-                <WifiOff className="h-3.5 w-3.5 text-rose-400" />
+            {player.leaving ? (
+              <span title="已离开，本局结束后离座">
+                <LogOut className="h-3.5 w-3.5 text-slate-400" />
               </span>
+            ) : (
+              !player.connected && (
+                <span title="已断线，等待重连">
+                  <WifiOff className="h-3.5 w-3.5 text-rose-400" />
+                </span>
+              )
             )}
             {isDealer && (
               <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-[11px] font-black text-slate-950 shadow">
@@ -149,6 +161,14 @@ export function SeatBadge({
           {player.handName ? (
             <span className="truncate text-[10px] sm:text-xs font-bold text-emerald-300">
               {player.handName}
+            </span>
+          ) : pendingLabel ? (
+            <span className="truncate text-[10px] sm:text-xs font-medium italic text-amber-200/80 animate-pulse">
+              {pendingLabel}…
+            </span>
+          ) : player.leaving ? (
+            <span className="truncate text-[10px] sm:text-xs font-medium text-slate-400">
+              已离开
             </span>
           ) : player.lastAction ? (
             <span className="truncate text-[10px] sm:text-xs font-medium text-slate-200">
