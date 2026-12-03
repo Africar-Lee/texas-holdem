@@ -14,7 +14,7 @@ import type {
 } from "@holdem/shared";
 import { createDeck, shuffleDeck } from "./deck.js";
 import { GameError } from "./errors.js";
-import { bestFiveCards, evaluateSevenCards } from "./evaluator.js";
+import { bestFiveCards, describeLiveHand, evaluateSevenCards } from "./evaluator.js";
 import { calculatePots, distributePotChips } from "./pots.js";
 
 const BLIND_MULTIPLIERS = [1, 1.5, 2, 3, 4, 5, 8, 10, 15, 20, 30, 40, 50];
@@ -1313,6 +1313,12 @@ export class PokerTable {
       myPlayerId: viewerPlayerId,
       availableActions: this.getAvailableActions(viewerPlayerId),
       myPreAction: viewer?.preAction ? { ...viewer.preAction } : undefined,
+      handHint:
+        viewer &&
+        (viewer.status === "playing" || viewer.status === "allin") &&
+        (this.street === "flop" || this.street === "turn" || this.street === "river")
+          ? (describeLiveHand(viewer.holeCards, this.communityCards) ?? undefined)
+          : undefined,
     };
   }
 

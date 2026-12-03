@@ -204,6 +204,8 @@ export interface RoomStateView {
   availableActions?: AvailableActions;
   /** The viewer's own pending pre-action, as the server holds it. */
   myPreAction?: PreAction;
+  /** The viewer's own hand in words while in a hand, from the flop: "一对 K · 同花听牌". */
+  handHint?: string;
 }
 
 export interface LedgerDelta {
