@@ -159,20 +159,28 @@ export function Lobby({
             <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/50 p-3.5 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-emerald-400">
                 <Sparkles className="h-3.5 w-3.5" />
-                房间规则设置（默认优化 5-6 人局）
+                房间规则设置（全面适配 2–9 人桌）
+              </div>
+              <div className="space-y-1">
+                <span className="text-slate-400">牌桌人数 (2–9 人)</span>
+                <div className="grid grid-cols-8 gap-1">
+                  {[2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setMaxPlayers(n)}
+                      className={`rounded-lg py-1.5 font-semibold transition ${
+                        maxPlayers === n
+                          ? "bg-emerald-600 text-white shadow"
+                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
-                <label className="space-y-1">
-                  <span className="text-slate-400">座位数 (2-9人)</span>
-                  <input
-                    type="number"
-                    min={2}
-                    max={9}
-                    value={maxPlayers}
-                    onChange={(e) => setMaxPlayers(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
-                  />
-                </label>
                 <label className="space-y-1">
                   <span className="text-slate-400">初始筹码</span>
                   <input
@@ -181,6 +189,17 @@ export function Lobby({
                     step={100}
                     value={startingChips}
                     onChange={(e) => setStartingChips(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-400">操作限时(秒)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={120}
+                    value={actionTimeoutSec}
+                    onChange={(e) => setActionTimeoutSec(Number(e.target.value))}
                     className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
                   />
                 </label>
@@ -208,19 +227,8 @@ export function Lobby({
                     className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
                   />
                 </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400">操作限时(秒)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={120}
-                    value={actionTimeoutSec}
-                    onChange={(e) => setActionTimeoutSec(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-slate-400">升盲间隔(手)</span>
+                <label className="space-y-1 col-span-2">
+                  <span className="text-slate-400">升盲间隔(手数，勾选开启升盲后生效)</span>
                   <input
                     type="number"
                     min={2}

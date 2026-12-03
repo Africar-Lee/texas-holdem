@@ -15,6 +15,7 @@ const HOST = process.env.HOST ?? "0.0.0.0";
 export async function createAppServer(options?: {
   dataDir?: string;
   serveClient?: boolean;
+  botDelayMs?: number;
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -35,7 +36,7 @@ export async function createAppServer(options?: {
     perMessageDeflate: false, // saves CPU/RAM on 2C2G servers
   });
 
-  const roomManager = new RoomManager(io, ledger);
+  const roomManager = new RoomManager(io, ledger, options?.botDelayMs);
   io.on("connection", (socket) => {
     roomManager.registerSocket(socket);
   });

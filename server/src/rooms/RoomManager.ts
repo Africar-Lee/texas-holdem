@@ -13,6 +13,18 @@ import type {
 } from "@holdem/shared";
 import { PokerTable } from "../engine/PokerTable.js";
 import type { RoomLedgerStore } from "../storage/ledger.js";
+import { decideBotAction } from "./BotPlayer.js";
+
+const BOT_NAMES = [
+  "Bot-阿强",
+  "Bot-老李",
+  "Bot-小美",
+  "Bot-大壮",
+  "Bot-老周",
+  "Bot-小陈",
+  "Bot-阿杰",
+  "Bot-小七",
+];
 
 interface RoomContext {
   table: PokerTable;
@@ -22,6 +34,7 @@ interface RoomContext {
   /** playerId -> current socketId */
   playerSockets: Map<string, string>;
   turnTimer?: NodeJS.Timeout;
+  botTimer?: NodeJS.Timeout;
   runoutTimer?: NodeJS.Timeout;
   nextHandTimer?: NodeJS.Timeout;
   lastActivityAt: number;
@@ -40,6 +53,7 @@ export class RoomManager {
   constructor(
     private readonly io: Server,
     private readonly ledger: RoomLedgerStore,
+    private readonly botDelayMs?: number,
   ) {
     this.cleanupInterval = setInterval(() => this.pruneIdleRooms(), 5 * 60 * 1000);
     this.cleanupInterval.unref();
@@ -215,7 +229,10 @@ export class RoomManager {
         ctx.table.removePlayer(meta.playerId);
         ctx.lastActivityAt = Date.now();
 
-        if (ctx.table.getOrderedPlayers().length === 0) {
+        const hasHuman = ctx.table
+          .getOrderedPlayers()
+          .some((p) => !p.isBot);
+        if (!hasHuman) {
           this.clearRoomTimers(ctx);
           this.rooms.delete(ctx.table.roomCode);
         } else {
@@ -233,6 +250,7 @@ export class RoomManager {
           throw new Error("只有房主可以开始牌局");
         }
         this.clearRoomTimers(ctx);
+        this.autoRebuyBustedBots(ctx);
         ctx.table.startHand();
         ctx.lastActivityAt = Date.now();
         this.syncTimersAfterStateChange(ctx);
@@ -393,6 +411,82 @@ export class RoomManager {
     );
 
     socket.on(
+      "room:add_bots",
+      (payload: { count?: number }, cb?: (res: BasicAck) => void) => {
+        try {
+          const { ctx, player } = this.requireSocketContext(socket);
+          if (!player.isHost) {
+            throw new Error("只有房主可以添加 Bot");
+          }
+          const want = Math.max(1, Math.min(8, Math.floor(payload?.count ?? 1)));
+          let added = 0;
+          const existingNames = new Set(
+            ctx.table.getOrderedPlayers().map((p) => p.nickname),
+          );
+
+          for (let i = 0; i < want; i++) {
+            const seat = ctx.table.findFirstEmptySeat();
+            if (seat === null) break;
+            const botName =
+              BOT_NAMES.find((n) => !existingNames.has(n)) ??
+              `Bot-${seat + 1}`;
+            existingNames.add(botName);
+
+            const botId = `bot-${randomUUID()}`;
+            const bot = ctx.table.addPlayer(botId, botName, seat, false, true);
+            this.ledger.recordBuyIn(
+              ctx.table.roomCode,
+              botId,
+              botName,
+              bot.chips,
+              "buyin",
+              bot.chips,
+            );
+            added += 1;
+          }
+
+          if (added === 0) {
+            throw new Error("当前没有空座位可添加 Bot");
+          }
+          ctx.lastActivityAt = Date.now();
+          this.broadcastRoom(ctx);
+          cb?.({ ok: true });
+        } catch (err) {
+          cb?.({ ok: false, error: toErrorMsg(err) });
+        }
+      },
+    );
+
+    socket.on(
+      "room:remove_bots",
+      (_payload: unknown, cb?: (res: BasicAck) => void) => {
+        try {
+          const { ctx, player } = this.requireSocketContext(socket);
+          if (!player.isHost) {
+            throw new Error("只有房主可以移除 Bot");
+          }
+          if (
+            ctx.table.street !== "waiting" &&
+            ctx.table.street !== "showdown"
+          ) {
+            throw new Error("请在本手牌结束后再清空 Bot");
+          }
+          const bots = ctx.table
+            .getOrderedPlayers()
+            .filter((p) => p.isBot);
+          for (const b of bots) {
+            ctx.table.removePlayer(b.playerId);
+          }
+          ctx.lastActivityAt = Date.now();
+          this.broadcastRoom(ctx);
+          cb?.({ ok: true });
+        } catch (err) {
+          cb?.({ ok: false, error: toErrorMsg(err) });
+        }
+      },
+    );
+
+    socket.on(
       "room:ledger",
       (_payload: unknown, cb?: (res: { ok: boolean; ledger?: RoomLedgerView; error?: string }) => void) => {
         try {
@@ -507,6 +601,44 @@ export class RoomManager {
       return;
     }
 
+    // Bot automated turn or normal human turn countdown
+    const activePlayer = table.playersBySeat.get(table.activeSeat);
+    if (activePlayer?.isBot) {
+      const expectedSeat = table.activeSeat;
+      const expectedHand = table.handNumber;
+      const expectedStreet = table.street;
+      const delayMs =
+        this.botDelayMs ?? 500 + Math.floor(Math.random() * 350);
+
+      table.turnDeadline = null;
+      ctx.botTimer = setTimeout(() => {
+        if (
+          table.handNumber !== expectedHand ||
+          table.street !== expectedStreet ||
+          table.activeSeat !== expectedSeat
+        ) {
+          return;
+        }
+        const bot = table.playersBySeat.get(expectedSeat);
+        if (!bot || !bot.isBot) return;
+        const avail = table.getAvailableActions(bot.playerId);
+        if (!avail) return;
+
+        const decision = decideBotAction({
+          holeCards: bot.holeCards,
+          communityCards: table.communityCards,
+          avail,
+          totalPot: table.totalPot,
+          bigBlind: table.currentBigBlind,
+          chips: bot.chips,
+        });
+        table.act(bot.playerId, decision.type, decision.amount);
+        this.syncTimersAfterStateChange(ctx);
+        this.broadcastRoom(ctx);
+      }, delayMs);
+      return;
+    }
+
     // Normal player turn countdown
     const timeoutSec = table.config.actionTimeoutSec;
     if (timeoutSec > 0) {
@@ -544,6 +676,7 @@ export class RoomManager {
       if (ctx.table.phase !== "playing" || ctx.table.street !== "showdown") {
         return;
       }
+      this.autoRebuyBustedBots(ctx);
       if (ctx.table.getEligibleCount() < 2) {
         ctx.table.phase = "lobby";
         ctx.table.street = "waiting";
@@ -563,10 +696,34 @@ export class RoomManager {
     }, AUTO_NEXT_HAND_MS);
   }
 
+  private autoRebuyBustedBots(ctx: RoomContext): void {
+    if (!ctx.table.config.allowRebuy) return;
+    for (const p of ctx.table.getOrderedPlayers()) {
+      if (p.isBot && p.chips <= 0) {
+        const added = ctx.table.rebuy(
+          p.playerId,
+          ctx.table.config.startingChips,
+        );
+        this.ledger.recordBuyIn(
+          ctx.table.roomCode,
+          p.playerId,
+          p.nickname,
+          added,
+          "rebuy",
+          p.chips,
+        );
+      }
+    }
+  }
+
   private clearRoomTimers(ctx: RoomContext): void {
     if (ctx.turnTimer) {
       clearTimeout(ctx.turnTimer);
       ctx.turnTimer = undefined;
+    }
+    if (ctx.botTimer) {
+      clearTimeout(ctx.botTimer);
+      ctx.botTimer = undefined;
     }
     if (ctx.runoutTimer) {
       clearTimeout(ctx.runoutTimer);
@@ -590,10 +747,10 @@ export class RoomManager {
   private pruneIdleRooms(): void {
     const now = Date.now();
     for (const [code, ctx] of this.rooms.entries()) {
-      const hasConnected = ctx.table
+      const hasConnectedHuman = ctx.table
         .getOrderedPlayers()
-        .some((p) => p.connected);
-      if (!hasConnected && now - ctx.lastActivityAt > ROOM_IDLE_TTL_MS) {
+        .some((p) => !p.isBot && p.connected);
+      if (!hasConnectedHuman && now - ctx.lastActivityAt > ROOM_IDLE_TTL_MS) {
         this.clearRoomTimers(ctx);
         this.rooms.delete(code);
       }

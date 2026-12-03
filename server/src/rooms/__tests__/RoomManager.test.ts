@@ -181,4 +181,65 @@ describe("RoomManager & Socket.IO Integration", () => {
       ledgerRes.ledger.entries.some((e) => e.type === "hand_result"),
     ).toBe(true);
   });
+
+  it("supports adding bots up to 9 players, automated bot turns, and one-click game restart", async () => {
+    const tmpData = mkdtempSync(path.join(tmpdir(), "holdem-bot-test-"));
+    const { server, io, roomManager, ledger } = await createAppServer({
+      dataDir: tmpData,
+      serveClient: false,
+      botDelayMs: 20,
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}`;
+
+    const host = ioc(url, { transports: ["websocket"] });
+    cleanups.push(async () => {
+      host.disconnect();
+      roomManager.destroy();
+      await new Promise<void>((r) => io.close(() => r()));
+      await ledger.flushAll();
+      rmSync(tmpData, { recursive: true, force: true });
+    });
+
+    await new Promise<void>((r) => host.on("connect", r));
+
+    const createAck = await emitAck<AuthSessionAck>(host, "room:create", {
+      nickname: "SoloHost",
+      config: { maxPlayers: 9, startingChips: 1000, smallBlind: 5, bigBlind: 10 },
+    });
+    expect(createAck.ok).toBe(true);
+
+    const fillPromise = waitForState(host, (s) => s.players.length === 9);
+    const addBotsAck = await emitAck<BasicAck>(host, "room:add_bots", {
+      count: 8,
+    });
+    expect(addBotsAck.ok).toBe(true);
+
+    const nineState = await fillPromise;
+    expect(nineState.players.filter((p) => p.isBot)).toHaveLength(8);
+
+    // Start hand #1 — bots act automatically until host's turn or showdown
+    const startedPromise = waitForState(
+      host,
+      (s) =>
+        s.handNumber === 1 &&
+        (Boolean(s.availableActions) || s.street === "showdown"),
+    );
+    const startAck = await emitAck<BasicAck>(host, "game:start");
+    expect(startAck.ok).toBe(true);
+    const turnState = await startedPromise;
+    expect(turnState.handNumber).toBe(1);
+
+    // One-click restart resets handNumber back to 1 and restores stacks
+    const restartPromise = waitForState(
+      host,
+      (s) => s.handNumber === 1 && s.street === "preflop",
+    );
+    const restartAck = await emitAck<BasicAck>(host, "game:restart");
+    expect(restartAck.ok).toBe(true);
+    const restarted = await restartPromise;
+    expect(restarted.players).toHaveLength(9);
+  }, 15000);
 });

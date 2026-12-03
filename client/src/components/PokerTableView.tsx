@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bot,
   Check,
   Coins,
   Copy,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   ScrollText,
   Settings,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -34,6 +36,8 @@ interface PokerTableViewProps {
   onTogglePause: () => void;
   onAction: (type: ActionType, amount?: number) => void;
   onRebuy: (amount?: number) => void;
+  onAddBots: (count: number) => void;
+  onRemoveBots: () => void;
   onUpdateConfig: (
     patch: Partial<Omit<RoomConfig, "hasPassword">> & {
       password?: string | null;
@@ -43,6 +47,71 @@ interface PokerTableViewProps {
   onLeave: () => void;
   onFetchLedger: () => Promise<RoomLedgerView | null>;
 }
+
+// Hand-tuned ergonomic seat coordinates [xPct, yPct] for 2..9 players
+// Index 0 is always the local player anchored at bottom-center; subsequent seats proceed clockwise.
+const SEAT_LAYOUTS: Record<number, Array<[number, number]>> = {
+  2: [
+    [50, 88],
+    [50, 11],
+  ],
+  3: [
+    [50, 88],
+    [16, 28],
+    [84, 28],
+  ],
+  4: [
+    [50, 88],
+    [12, 50],
+    [50, 11],
+    [88, 50],
+  ],
+  5: [
+    [50, 88],
+    [13, 64],
+    [24, 16],
+    [76, 16],
+    [87, 64],
+  ],
+  6: [
+    [50, 88],
+    [12, 68],
+    [12, 29],
+    [50, 11],
+    [88, 29],
+    [88, 68],
+  ],
+  7: [
+    [50, 88],
+    [15, 73],
+    [10, 39],
+    [29, 12],
+    [71, 12],
+    [90, 39],
+    [85, 73],
+  ],
+  8: [
+    [50, 88],
+    [16, 76],
+    [9, 47],
+    [19, 17],
+    [50, 10],
+    [81, 17],
+    [91, 47],
+    [84, 76],
+  ],
+  9: [
+    [50, 88],
+    [18, 78],
+    [9, 53],
+    [14, 23],
+    [36, 10],
+    [64, 10],
+    [86, 23],
+    [91, 53],
+    [82, 78],
+  ],
+};
 
 const STREET_LABELS: Record<RoomStateView["street"], string> = {
   waiting: "等待开局",
@@ -62,6 +131,8 @@ export function PokerTableView({
   onTogglePause,
   onAction,
   onRebuy,
+  onAddBots,
+  onRemoveBots,
   onUpdateConfig,
   onKick,
   onLeave,
@@ -136,9 +207,10 @@ export function PokerTableView({
 
   // Build clockwise seat list rotated so `me` is at index 0 (bottom center)
   const seatSlots = useMemo(() => {
-    const max = state.config.maxPlayers;
+    const max = Math.max(2, Math.min(9, state.config.maxPlayers));
     const anchorSeat = me?.seatIndex ?? 0;
     const bySeat = new Map(state.players.map((p) => [p.seatIndex, p]));
+    const preset = SEAT_LAYOUTS[max];
 
     const slots: Array<{
       seatIndex: number;
@@ -149,11 +221,7 @@ export function PokerTableView({
 
     for (let offset = 0; offset < max; offset++) {
       const seatIndex = (anchorSeat + offset) % max;
-      const theta = Math.PI / 2 + (2 * Math.PI * offset) / max;
-      const rx = max <= 2 ? 0 : 41;
-      const ry = 40;
-      const xPct = 50 + rx * Math.cos(theta);
-      const yPct = 50 + ry * Math.sin(theta);
+      const [xPct, yPct] = preset?.[offset] ?? [50, 50];
       slots.push({
         seatIndex,
         player: bySeat.get(seatIndex),
@@ -246,6 +314,8 @@ export function PokerTableView({
 
   const canModifyBetweenHands =
     state.street === "waiting" || state.street === "showdown";
+  const emptySeatCount = Math.max(0, state.config.maxPlayers - state.players.length);
+  const hasBots = state.players.some((p) => p.isBot);
   const canRebuyNow =
     state.config.allowRebuy &&
     me &&
@@ -299,6 +369,42 @@ export function PokerTableView({
             >
               <Plus className="h-4 w-4" />
               补码 +{state.config.startingChips}
+            </button>
+          )}
+
+          {isHost && emptySeatCount > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => onAddBots(1)}
+                title="添加 1 个陪练 Bot"
+                className="inline-flex items-center gap-1 rounded-xl bg-cyan-500/20 border border-cyan-400/40 px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-cyan-200 hover:bg-cyan-500/30"
+              >
+                <Bot className="h-4 w-4" />
+                <span>+Bot</span>
+              </button>
+              {emptySeatCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => onAddBots(emptySeatCount)}
+                  title="用 Bot 填满所有空位"
+                  className="inline-flex items-center gap-1 rounded-xl bg-cyan-600/30 border border-cyan-400/45 px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-cyan-100 hover:bg-cyan-600/45"
+                >
+                  <span>填满({emptySeatCount})</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {isHost && hasBots && canModifyBetweenHands && (
+            <button
+              type="button"
+              onClick={onRemoveBots}
+              title="清空全部 Bot"
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span className="hidden lg:inline">清空Bot</span>
             </button>
           )}
 
@@ -549,6 +655,7 @@ export function PokerTableView({
                     slot.player?.playerId !== state.myPlayerId
                   }
                   fourColor={fourColor}
+                  compact={state.config.maxPlayers >= 7}
                   onKick={onKick}
                 />
               </div>

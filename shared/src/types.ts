@@ -98,6 +98,7 @@ export interface PublicPlayerView {
   status: PlayerStatus;
   connected: boolean;
   isHost: boolean;
+  isBot?: boolean;
   hasCards: boolean;
   holeCards?: Card[]; // strictly filtered: only self, or showdown revealed players
   lastAction?: string;

@@ -172,6 +172,8 @@ export function App() {
             emitChecked("game:action", { type, amount })
           }
           onRebuy={(amount?: number) => emitChecked("game:rebuy", { amount })}
+          onAddBots={(count: number) => emitChecked("room:add_bots", { count })}
+          onRemoveBots={() => emitChecked("room:remove_bots")}
           onUpdateConfig={(
             patch: Partial<Omit<RoomConfig, "hasPassword">> & {
               password?: string | null;

@@ -77,19 +77,28 @@ export function SettingsModal({
             </div>
           )}
 
+          <div className="space-y-1">
+            <span className="text-xs text-slate-400">最大人数 (2–9 人)</span>
+            <div className="grid grid-cols-8 gap-1">
+              {[2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => setMaxPlayers(n)}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                    maxPlayers === n
+                      ? "bg-emerald-600 text-white shadow"
+                      : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-xs text-slate-400">最大人数 (2-9)</span>
-              <input
-                type="number"
-                min={2}
-                max={9}
-                value={maxPlayers}
-                onChange={(e) => setMaxPlayers(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-white"
-              />
-            </label>
-            <label className="space-y-1">
+            <label className="space-y-1 col-span-2">
               <span className="text-xs text-slate-400">初始筹码</span>
               <input
                 type="number"

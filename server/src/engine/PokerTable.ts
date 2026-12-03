@@ -27,6 +27,7 @@ export interface InternalPlayer {
   status: PlayerStatus;
   connected: boolean;
   isHost: boolean;
+  isBot: boolean;
   holeCards: Card[];
   lastAction?: string;
   handName?: string;
@@ -153,6 +154,7 @@ export class PokerTable {
     nickname: string,
     preferredSeat?: number,
     isHost = false,
+    isBot = false,
   ): InternalPlayer {
     if (this.getPlayer(playerId)) {
       throw new Error("玩家已在房间中");
@@ -184,6 +186,7 @@ export class PokerTable {
       status: "sitting",
       connected: true,
       isHost,
+      isBot,
       holeCards: [],
       lastActedRaiseVersion: 0,
       totalBuyIn: this.config.startingChips,
@@ -216,7 +219,7 @@ export class PokerTable {
     this.addLog(`${player.nickname} 离开了牌桌`, "system");
 
     if (wasHost) {
-      const next = this.getOrderedPlayers()[0];
+      const next = this.getOrderedPlayers().find((p) => !p.isBot);
       if (next) {
         next.isHost = true;
         this.addLog(`${next.nickname} 成为新房主`, "system");
@@ -1040,6 +1043,7 @@ export class PokerTable {
         status: p.status,
         connected: p.connected,
         isHost: p.isHost,
+        isBot: p.isBot,
         hasCards: p.holeCards.length > 0 && p.status !== "folded",
         holeCards: canSeeCards && p.holeCards.length > 0 ? [...p.holeCards] : undefined,
         lastAction: p.lastAction,

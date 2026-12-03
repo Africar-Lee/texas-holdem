@@ -1,4 +1,4 @@
-import { Crown, WifiOff, UserX } from "lucide-react";
+import { Bot, Crown, WifiOff, UserX } from "lucide-react";
 import type { PublicPlayerView } from "@holdem/shared";
 import { PlayingCard } from "./PlayingCard";
 
@@ -14,6 +14,7 @@ interface SeatBadgeProps {
   countdownProgress: number | null; // 0..1
   canKick: boolean;
   fourColor: boolean;
+  compact?: boolean;
   onKick?: (playerId: string) => void;
 }
 
@@ -29,11 +30,16 @@ export function SeatBadge({
   countdownProgress,
   canKick,
   fourColor,
+  compact = false,
   onKick,
 }: SeatBadgeProps) {
   if (!player) {
     return (
-      <div className="w-24 sm:w-34 rounded-xl border border-dashed border-emerald-300/30 bg-slate-950/45 px-3 py-2.5 text-center text-xs sm:text-sm font-medium text-slate-400 backdrop-blur-xs">
+      <div
+        className={`${
+          compact ? "w-20 sm:w-28 px-2 py-1.5" : "w-24 sm:w-34 px-3 py-2.5"
+        } rounded-xl border border-dashed border-emerald-300/30 bg-slate-950/45 text-center text-xs sm:text-sm font-medium text-slate-400 backdrop-blur-xs`}
+      >
         空位 {seatIndex + 1}
       </div>
     );
@@ -48,7 +54,13 @@ export function SeatBadge({
       }`}
     >
       {/* Hole cards */}
-      <div className="mb-1.5 flex items-center justify-center gap-1.5 min-h-[3.2rem] sm:min-h-[4.2rem]">
+      <div
+        className={`mb-1 flex items-center justify-center gap-1 ${
+          compact
+            ? "min-h-[2.6rem] sm:min-h-[3.4rem]"
+            : "min-h-[3.2rem] sm:min-h-[4.2rem]"
+        }`}
+      >
         {player.holeCards && player.holeCards.length > 0 ? (
           player.holeCards.map((c, idx) => (
             <PlayingCard
@@ -69,7 +81,11 @@ export function SeatBadge({
 
       {/* Player nameplate */}
       <div
-        className={`relative w-30 sm:w-44 rounded-2xl border-2 px-3 py-2 shadow-xl backdrop-blur-md transition ${
+        className={`relative ${
+          compact && !isSelf
+            ? "w-24 sm:w-36 px-2 py-1.5"
+            : "w-30 sm:w-44 px-3 py-2"
+        } rounded-2xl border-2 shadow-xl backdrop-blur-md transition ${
           isActive
             ? "border-amber-400 bg-slate-900/95 active-turn-glow"
             : isWinner
@@ -79,17 +95,20 @@ export function SeatBadge({
                 : "border-slate-700/90 bg-slate-900/90"
         }`}
       >
-        <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center justify-between gap-1">
           <div className="flex items-center gap-1 min-w-0">
             {player.isHost && (
               <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            )}
+            {player.isBot && (
+              <Bot className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
             )}
             <span className="truncate text-xs sm:text-sm font-bold text-white">
               {player.nickname}
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {!player.connected && (
               <span title="已断线，等待重连">
                 <WifiOff className="h-3.5 w-3.5 text-rose-400" />
@@ -128,11 +147,11 @@ export function SeatBadge({
             {player.chips}
           </span>
           {player.handName ? (
-            <span className="truncate text-[11px] sm:text-xs font-bold text-emerald-300">
+            <span className="truncate text-[10px] sm:text-xs font-bold text-emerald-300">
               {player.handName}
             </span>
           ) : player.lastAction ? (
-            <span className="truncate text-[11px] sm:text-xs font-medium text-slate-200">
+            <span className="truncate text-[10px] sm:text-xs font-medium text-slate-200">
               {player.lastAction}
             </span>
           ) : null}
@@ -145,7 +164,9 @@ export function SeatBadge({
               className={`h-full transition-all duration-200 ${
                 countdownProgress < 0.25 ? "bg-rose-500" : "bg-amber-400"
               }`}
-              style={{ width: `${Math.max(0, Math.min(100, countdownProgress * 100))}%` }}
+              style={{
+                width: `${Math.max(0, Math.min(100, countdownProgress * 100))}%`,
+              }}
             />
           </div>
         )}
@@ -153,7 +174,7 @@ export function SeatBadge({
 
       {/* Current street bet pill */}
       {player.currentBet > 0 && (
-        <div className="mt-1.5 rounded-full border border-amber-400/60 bg-slate-950/90 px-3 py-0.5 text-xs sm:text-sm font-mono font-bold text-amber-300 shadow-md">
+        <div className="mt-1 rounded-full border border-amber-400/60 bg-slate-950/90 px-2.5 py-0.5 text-[11px] sm:text-xs font-mono font-bold text-amber-300 shadow-md">
           下注 {player.currentBet}
         </div>
       )}
