@@ -299,7 +299,8 @@ export function TableFx({
           <div
             key={b.id}
             className={`fx-bubble absolute whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs sm:text-sm font-bold shadow-lg ${b.tone}`}
-            style={{ left: g.center.x, top: g.center.y - g.height / 2 - 4 }}
+            // Bubble hangs above the seat; near the top edge it overlaps the (empty) card area instead.
+            style={{ left: g.center.x, top: Math.max(30, g.center.y - g.height / 2 - 4) }}
           >
             {b.text}
           </div>

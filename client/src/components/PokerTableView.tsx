@@ -155,14 +155,25 @@ const STREET_LABELS: Record<RoomStateView["street"], string> = {
 
 const DECK_COLOR_KEY = "holdem_four_color_v1";
 
-/** Quick bet sizes as a fraction of the pot after calling (standard "pot-sized raise" maths). */
-const BET_PRESETS: Array<{ label: string; fraction: number | "allin" }> = [
-  { label: "1/4池", fraction: 0.25 },
-  { label: "1/3池", fraction: 1 / 3 },
-  { label: "1/2池", fraction: 0.5 },
-  { label: "3/4池", fraction: 0.75 },
-  { label: "满池", fraction: 1 },
-  { label: "All-in", fraction: "allin" },
+/**
+ * Quick sizes. Pot fractions use standard pot-sized-raise maths. "N倍" raises to N times the
+ * bet being faced: preflop that is N big blinds (an open), after an open it is the usual 3-bet
+ * size; shown only when there is a bet to raise.
+ */
+type BetPreset =
+  | { label: string; kind: "pot"; fraction: number }
+  | { label: string; kind: "times"; times: number }
+  | { label: string; kind: "allin" };
+
+const BET_PRESETS: BetPreset[] = [
+  { label: "1/4池", kind: "pot", fraction: 0.25 },
+  { label: "1/3池", kind: "pot", fraction: 1 / 3 },
+  { label: "1/2池", kind: "pot", fraction: 0.5 },
+  { label: "3/4池", kind: "pot", fraction: 0.75 },
+  { label: "满池", kind: "pot", fraction: 1 },
+  { label: "2倍", kind: "times", times: 2 },
+  { label: "3倍", kind: "times", times: 3 },
+  { label: "All-in", kind: "allin" },
 ];
 
 const PRE_ACTION_LABELS: Record<PreAction["kind"], string> = {
@@ -172,36 +183,66 @@ const PRE_ACTION_LABELS: Record<PreAction["kind"], string> = {
   call_any: "跟任何注",
 };
 
-/** Where a seat's bet sits: just outside the seat block, on the way to the middle of the table. */
+type Rect = { x: number; y: number; w: number; h: number };
+
+/** Half the size of a bet on the table (chips + amount), plus a little air. */
+const BET_HALF = { w: 28, h: 12 };
+
+function betOverlaps(p: Point, r: Rect): boolean {
+  return (
+    p.x + BET_HALF.w > r.x &&
+    p.x - BET_HALF.w < r.x + r.w &&
+    p.y + BET_HALF.h > r.y &&
+    p.y - BET_HALF.h < r.y + r.h
+  );
+}
+
+/**
+ * Where a seat's bet sits: just outside the seat block, on the way to the middle of the table.
+ * If that lands on the board, the pot row or the host buttons (narrow screens), it moves to the
+ * nearest spot that covers neither those nor any seat.
+ */
 function betSpot(
-  center: Point,
-  w: number,
-  h: number,
+  seat: Rect,
   deck: Point,
-  board: { x: number; y: number; w: number; h: number } | null,
+  middle: Rect[],
+  seats: Rect[],
+  area: { w: number; h: number },
 ): Point {
+  const center = { x: seat.x + seat.w / 2, y: seat.y + seat.h / 2 };
   const dx = deck.x - center.x;
   const dy = deck.y - center.y;
   const dist = Math.hypot(dx, dy) || 1;
   const ux = dx / dist;
   const uy = dy / dist;
   const exit = Math.min(
-    Math.abs(ux) > 1e-6 ? w / 2 / Math.abs(ux) : Infinity,
-    Math.abs(uy) > 1e-6 ? h / 2 / Math.abs(uy) : Infinity,
+    Math.abs(ux) > 1e-6 ? seat.w / 2 / Math.abs(ux) : Infinity,
+    Math.abs(uy) > 1e-6 ? seat.h / 2 / Math.abs(uy) : Infinity,
   );
   const along = Math.min(exit + 22, dist * 0.8);
   const spot = { x: center.x + ux * along, y: center.y + uy * along };
-  // On narrow screens the board spans most of the felt: slide the bet above or below it.
-  if (
-    board &&
-    spot.x > board.x - 32 &&
-    spot.x < board.x + board.w + 32 &&
-    spot.y > board.y - 14 &&
-    spot.y < board.y + board.h + 14
-  ) {
-    spot.y = center.y < board.y + board.h / 2 ? board.y - 16 : board.y + board.h + 16;
+  if (!middle.some((r) => betOverlaps(spot, r))) return spot;
+  const blocked = [...middle, ...seats];
+  let best: Point | null = null;
+  let bestD = Infinity;
+  for (let gy = -120; gy <= 120; gy += 4) {
+    for (let gx = -120; gx <= 120; gx += 4) {
+      const d = gx * gx + gy * gy;
+      if (d >= bestD) continue;
+      const c = { x: spot.x + gx, y: spot.y + gy };
+      if (
+        c.x >= BET_HALF.w &&
+        c.x <= area.w - BET_HALF.w &&
+        c.y >= BET_HALF.h &&
+        c.y <= area.h - BET_HALF.h &&
+        !blocked.some((r) => betOverlaps(c, r))
+      ) {
+        best = c;
+        bestD = d;
+      }
+    }
   }
-  return spot;
+  return best ?? spot;
 }
 
 function sameGeometry(a: TableGeometry | null, b: TableGeometry): boolean {
@@ -397,7 +438,6 @@ export function PokerTableView({
   // Positions of seats and pot inside the table area, for chips and cards that travel.
   const tableRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLSpanElement>(null);
-  const boardRef = useRef<HTMLDivElement>(null);
   const seatEls = useRef(new Map<number, HTMLDivElement>());
   const [geom, setGeom] = useState<TableGeometry | null>(null);
   const [, setResizeTick] = useState(0);
@@ -414,23 +454,33 @@ export function PokerTableView({
     const box = el.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return;
     const deck = { x: box.width / 2, y: box.height / 2 };
-    let board: { x: number; y: number; w: number; h: number } | null = null;
-    if (boardRef.current) {
-      const r = boardRef.current.getBoundingClientRect();
-      if (r.width > 0) board = { x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height };
-    }
+    const local = (r: DOMRect): Rect => ({
+      x: r.left - box.left,
+      y: r.top - box.top,
+      w: r.width,
+      h: r.height,
+    });
+    // Things in the middle of the felt that bets must not cover.
+    const middle = [...el.querySelectorAll<HTMLElement>("[data-fx-avoid]")]
+      .map((n) => local(n.getBoundingClientRect()))
+      .filter((r) => r.w > 0 && r.h > 0);
+    const seatRects = [...seatEls.current].map(
+      ([seat, node]) => [seat, local(node.getBoundingClientRect())] as const,
+    );
+    const area = { w: box.width, h: box.height };
     const seats: Record<number, SeatGeometry> = {};
-    for (const [seat, node] of seatEls.current) {
-      const r = node.getBoundingClientRect();
-      const center = {
-        x: r.left - box.left + r.width / 2,
-        y: r.top - box.top + r.height / 2,
-      };
+    for (const [seat, r] of seatRects) {
       seats[seat] = {
-        center,
-        width: r.width,
-        height: r.height,
-        bet: betSpot(center, r.width, r.height, deck, board),
+        center: { x: r.x + r.w / 2, y: r.y + r.h / 2 },
+        width: r.w,
+        height: r.h,
+        bet: betSpot(
+          r,
+          deck,
+          middle,
+          seatRects.map(([, q]) => q),
+          area,
+        ),
       };
     }
     let pot = { x: deck.x, y: box.height * 0.42 };
@@ -463,6 +513,12 @@ export function PokerTableView({
     };
   };
 
+  const narrowTable = (geom?.width ?? window.innerWidth) < 560;
+  const handInProgress =
+    state.street === "preflop" ||
+    state.street === "flop" ||
+    state.street === "turn" ||
+    state.street === "river";
   const seatHalfWidth = (seatIndex: number) =>
     Math.ceil((geom?.seats[seatIndex]?.width ?? 120) / 2) + 4;
 
@@ -525,22 +581,31 @@ export function PokerTableView({
   };
 
   /**
-   * Bet/raise-to amount for a pot fraction: the bet is that fraction of the pot after calling,
-   * on top of the call. Clamped to the legal range, so a small fraction of a small pot shows
-   * (and uses) the minimum raise.
+   * Bet/raise-to amount for a quick size. Pot fraction: that fraction of the pot after calling,
+   * on top of the call. "N倍": N times the current bet. Clamped to the legal range, so a small
+   * size shows (and uses) the minimum raise.
    */
-  const presetAmount = (fraction: number | "allin"): number => {
+  const presetAmount = (preset: BetPreset): number => {
     if (!avail) return 0;
-    if (fraction === "allin") return avail.maxBetOrRaiseTo;
-    const myCurrent = me?.currentBet ?? 0;
-    const toCall = Math.max(0, state.currentHighestBet - myCurrent);
-    const effectivePot = Math.max(state.totalPot, state.currentBigBlind) + toCall;
-    const target =
-      state.currentHighestBet === 0
-        ? Math.round(effectivePot * fraction)
-        : state.currentHighestBet + Math.round(effectivePot * fraction);
+    if (preset.kind === "allin") return avail.maxBetOrRaiseTo;
+    let target: number;
+    if (preset.kind === "times") {
+      target = state.currentHighestBet * preset.times;
+    } else {
+      const myCurrent = me?.currentBet ?? 0;
+      const toCall = Math.max(0, state.currentHighestBet - myCurrent);
+      const effectivePot = Math.max(state.totalPot, state.currentBigBlind) + toCall;
+      target =
+        state.currentHighestBet === 0
+          ? Math.round(effectivePot * preset.fraction)
+          : state.currentHighestBet + Math.round(effectivePot * preset.fraction);
+    }
     return Math.max(avail.minBetOrRaiseTo, Math.min(avail.maxBetOrRaiseTo, target));
   };
+  // Multiples only make sense against a bet (always true preflop: the big blind).
+  const presets = BET_PRESETS.filter(
+    (pr) => pr.kind !== "times" || state.currentHighestBet > 0,
+  );
 
   const describeAction = (type: ActionType, amount?: number): string => {
     switch (type) {
@@ -873,6 +938,14 @@ export function PokerTableView({
                 isHost && state.handNumber > 0
                   ? { key: "restart", icon: RotateCcw, label: "一键重开", run: handleRestartClick, danger: true }
                   : null,
+                isHost && state.handNumber > 0
+                  ? {
+                      key: "pause",
+                      icon: state.phase === "paused" ? Play : Pause,
+                      label: state.phase === "paused" ? "恢复自动下一局" : "暂停自动开局",
+                      run: () => onSetPaused(state.phase !== "paused"),
+                    }
+                  : null,
                 isHost
                   ? { key: "settings", icon: Settings, label: "房间设置", run: () => setShowSettings(true) }
                   : null,
@@ -944,52 +1017,37 @@ export function PokerTableView({
           >
             {/* Felt Oval */}
             <div className="poker-rail absolute inset-x-[7%] inset-y-[14%] rounded-[999px] p-3 sm:p-5">
-              <div className="poker-felt relative h-full w-full rounded-[999px] border border-emerald-300/25 flex flex-col items-center justify-center px-6 text-center">
-                {/* Host Start / Next / Pause Buttons */}
-                {isHost && (
-                  <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2.5">
-                    {canModifyBetweenHands && (
-                      <button
-                        type="button"
-                        disabled={
-                          state.players.filter(
-                            (p) =>
-                              p.chips > 0 && p.status !== "sitting_out" && !p.leaving,
-                          ).length < 2
-                        }
-                        onClick={() => onStartGame(state.handNumber)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2 text-sm sm:text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 disabled:opacity-40"
-                      >
-                        <Play className="h-4 w-4 fill-current" />
-                        {state.handNumber === 0 ? "开始发牌" : "立即下一局"}
-                      </button>
-                    )}
-
-                    {state.handNumber > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onSetPaused(state.phase !== "paused")}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-black/50 border border-white/20 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-100 hover:bg-black/70"
-                      >
-                        {state.phase === "paused" ? (
-                          <>
-                            <Play className="h-4 w-4" />
-                            恢复自动下一局
-                          </>
-                        ) : (
-                          <>
-                            <Pause className="h-4 w-4" />
-                            暂停自动开局
-                          </>
-                        )}
-                      </button>
-                    )}
+              <div className="poker-felt relative h-full w-full rounded-[999px] border border-emerald-300/25 flex flex-col items-center justify-center px-6 lg:pb-14 text-center">
+                {/* Host: start / next hand (between hands, when no bets are on the table) */}
+                {isHost && canModifyBetweenHands && (
+                  <div data-fx-avoid className="mb-2.5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      disabled={
+                        state.players.filter(
+                          (p) =>
+                            p.chips > 0 && p.status !== "sitting_out" && !p.leaving,
+                        ).length < 2
+                      }
+                      onClick={() => onStartGame(state.handNumber)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2 text-sm sm:text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 disabled:opacity-40"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      {state.handNumber === 0 ? "开始发牌" : "立即下一局"}
+                    </button>
                   </div>
                 )}
                 {/* Street & Pot Header */}
-                <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
+                <div data-fx-avoid className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
                   <span className="rounded-full bg-black/40 px-3.5 py-1 text-xs sm:text-sm font-semibold text-emerald-200">
-                    {STREET_LABELS[state.street]}
+                    {/* Phones: just "翻前"; the English name joins on wider screens */}
+                    {STREET_LABELS[state.street].split(" (")[0]}
+                    {STREET_LABELS[state.street].includes(" (") && (
+                      <span className="hidden sm:inline">
+                        {" ("}
+                        {STREET_LABELS[state.street].split(" (")[1]}
+                      </span>
+                    )}
                   </span>
                   {state.totalPot > 0 && (
                     <span
@@ -1013,6 +1071,30 @@ export function PokerTableView({
                       />
                     </span>
                   )}
+                  {/* Host: auto-next toggle. On phones it moves to the menu while a hand is on. */}
+                  {isHost && state.handNumber > 0 && (!narrowTable || !handInProgress) && (
+                    <button
+                      type="button"
+                      onClick={() => onSetPaused(state.phase !== "paused")}
+                      className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs sm:text-sm font-medium transition ${
+                        state.phase === "paused"
+                          ? "border-amber-400/60 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30"
+                          : "border-white/15 bg-black/40 text-slate-200 hover:bg-black/60"
+                      }`}
+                    >
+                      {state.phase === "paused" ? (
+                        <>
+                          <Play className="h-3.5 w-3.5" />
+                          恢复自动下一局
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="h-3.5 w-3.5" />
+                          暂停自动开局
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
 
                 {/* Side pots breakdown when > 1 pot */}
@@ -1032,7 +1114,7 @@ export function PokerTableView({
                 {/* Community Cards */}
                 <div className="my-2 flex items-center justify-center gap-2 sm:gap-3 min-h-[5.8rem] sm:min-h-[7.2rem]">
                   {state.communityCards.length > 0 ? (
-                    <div ref={boardRef} className="flex items-center justify-center gap-2 sm:gap-3">
+                    <div data-fx-avoid className="flex items-center justify-center gap-2 sm:gap-3">
                     {state.communityCards.map((card, i) => (
                       <Enter
                         key={`board-${state.handNumber}-${i}-${card}`}
@@ -1152,7 +1234,7 @@ export function PokerTableView({
                     slot.player?.playerId !== state.myPlayerId
                   }
                   fourColor={fourColor}
-                  compact={state.config.maxPlayers >= 7}
+                  compact={state.config.maxPlayers >= 7 || (narrowTable && state.config.maxPlayers >= 5)}
                   handNumber={state.handNumber}
                   motion={motionFor(slot.seatIndex, slot.player?.playerId)}
                   pendingLabel={
@@ -1214,10 +1296,15 @@ export function PokerTableView({
                   actionsLocked ? "pointer-events-none opacity-50" : ""
                 }`}
               >
-                <div className="grid w-full grid-cols-6 gap-1.5 sm:flex sm:w-auto sm:gap-2">
-                  {BET_PRESETS.map((preset) => {
-                    const amount = presetAmount(preset.fraction);
-                    const isAllIn = preset.fraction === "allin";
+                <div
+                  className={`grid w-full ${
+                    presets.length > 6 ? "grid-cols-8 gap-1" : "grid-cols-6 gap-1.5"
+                  } sm:flex sm:w-auto sm:gap-2`}
+                >
+                  {presets.map((preset) => {
+                    const amount = presetAmount(preset);
+                    const isAllIn = preset.kind === "allin";
+                    const isTimes = preset.kind === "times";
                     const selected = presetPick === preset.label && amount === raiseAmount;
                     return (
                       <button
@@ -1229,13 +1316,19 @@ export function PokerTableView({
                         }}
                         aria-pressed={selected}
                         aria-label={`${preset.label} ${amount}`}
-                        title={`${avail.canBet ? "下注" : "加注至"} ${amount}`}
-                        className={`flex min-w-0 flex-col items-center rounded-xl border px-1 py-1 leading-tight transition sm:min-w-[3.6rem] sm:px-2.5 ${
+                        title={
+                          isTimes
+                            ? `加注至 ${amount}（当前注 ${state.currentHighestBet} 的 ${preset.times} 倍）`
+                            : `${avail.canBet ? "下注" : "加注至"} ${amount}`
+                        }
+                        className={`flex min-w-0 flex-col items-center rounded-xl border px-0.5 py-1 leading-tight transition sm:min-w-[3.6rem] sm:px-2.5 ${
                           selected
                             ? "border-amber-400 bg-amber-500/20 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.35)]"
                             : isAllIn
                               ? "border-rose-500/45 bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
-                              : "border-transparent bg-slate-800 text-slate-200 hover:bg-slate-700"
+                              : isTimes
+                                ? "border-sky-500/35 bg-sky-900/45 text-sky-100 hover:bg-sky-800/60"
+                                : "border-transparent bg-slate-800 text-slate-200 hover:bg-slate-700"
                         }`}
                       >
                         <span className="text-[11px] font-bold sm:text-sm">{preset.label}</span>
