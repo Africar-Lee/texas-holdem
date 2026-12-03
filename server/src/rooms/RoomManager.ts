@@ -20,14 +20,15 @@ import type { RoomLedgerStore } from "../storage/ledger.js";
 import { decideBotAction } from "./BotPlayer.js";
 
 const BOT_NAMES = [
-  "Bot-阿强",
-  "Bot-老李",
-  "Bot-小美",
-  "Bot-大壮",
-  "Bot-老周",
-  "Bot-小陈",
-  "Bot-阿杰",
-  "Bot-小七",
+  "BOT-老咩",
+  "BOT-汰渍",
+  "BOT-绷绷",
+  "BOT-牢咔",
+  "BOT-村叔",
+  "BOT-猫入",
+  "BOT-梅叔",
+  "BOT-牢字",
+  "BOT-泊位",
 ];
 
 interface RoomContext {
@@ -476,8 +477,11 @@ export class RoomManager {
       for (let i = 0; i < want; i++) {
         const seat = ctx.table.findFirstEmptySeat();
         if (seat === null) break;
+        const availableNames = BOT_NAMES.filter((n) => !existingNames.has(n));
         const botName =
-          BOT_NAMES.find((n) => !existingNames.has(n)) ?? `Bot-${seat + 1}`;
+          availableNames.length > 0
+            ? availableNames[Math.floor(Math.random() * availableNames.length)]
+            : `BOT-${seat + 1}`;
         existingNames.add(botName);
 
         const botId = `bot-${randomUUID()}`;

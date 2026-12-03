@@ -218,7 +218,22 @@ describe("RoomManager & Socket.IO Integration", () => {
     expect(addBotsAck.ok).toBe(true);
 
     const nineState = await fillPromise;
-    expect(nineState.players.filter((p) => p.isBot)).toHaveLength(8);
+    const bots = nineState.players.filter((p) => p.isBot);
+    expect(bots).toHaveLength(8);
+    const allowedBotNames = new Set([
+      "BOT-老咩",
+      "BOT-汰渍",
+      "BOT-绷绷",
+      "BOT-牢咔",
+      "BOT-村叔",
+      "BOT-猫入",
+      "BOT-梅叔",
+      "BOT-牢字",
+      "BOT-泊位",
+    ]);
+    for (const b of bots) {
+      expect(allowedBotNames.has(b.nickname)).toBe(true);
+    }
 
     // Start hand #1 — bots act automatically until host's turn or showdown
     const startedPromise = waitForState(

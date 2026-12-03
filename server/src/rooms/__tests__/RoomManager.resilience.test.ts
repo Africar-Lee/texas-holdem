@@ -180,12 +180,16 @@ describe("Latency handling (simulated 400ms RTT)", () => {
     const seq = actor.state.turnSeq;
 
     // Impatient double click on a slow link: both carry the turnSeq the player saw.
-    const [a1, a2] = await Promise.all([
+    // With jitter either packet may arrive first; exactly one succeeds and the other is STALE.
+    const results = await Promise.all([
       emitAck(actor.socket, "game:action", { type: "call", turnSeq: seq }),
       emitAck(actor.socket, "game:action", { type: "call", turnSeq: seq }),
     ]);
-    expect(a1.ok).toBe(true);
-    expect(a2).toMatchObject({ ok: false, code: "STALE" });
+    const succeeded = results.filter((r) => r.ok);
+    const rejected = results.filter((r) => !r.ok);
+    expect(succeeded).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toMatchObject({ ok: false, code: "STALE" });
     const after = await waitForState(actor, (st) => st.turnSeq === seq + 1);
     expect(after.turnSeq).toBe(seq + 1);
   }, 15000);
