@@ -147,6 +147,8 @@ export interface PublicPlayerView {
   holeCards?: Card[]; // strictly filtered: only self, or showdown revealed players
   lastAction?: string;
   handName?: string;
+  /** At showdown: the five cards forming this player's best hand (subset of hole + board). */
+  bestCards?: Card[];
   totalBuyIn: number;
   /** Left the room during a hand; seat is freed when the hand ends. */
   leaving?: boolean;

@@ -14,7 +14,7 @@ import type {
 } from "@holdem/shared";
 import { createDeck, shuffleDeck } from "./deck.js";
 import { GameError } from "./errors.js";
-import { evaluateSevenCards } from "./evaluator.js";
+import { bestFiveCards, evaluateSevenCards } from "./evaluator.js";
 import { calculatePots, distributePotChips } from "./pots.js";
 
 const BLIND_MULTIPLIERS = [1, 1.5, 2, 3, 4, 5, 8, 10, 15, 20, 30, 40, 50];
@@ -33,6 +33,7 @@ export interface InternalPlayer {
   holeCards: Card[];
   lastAction?: string;
   handName?: string;
+  bestCards?: Card[];
   lastActedRaiseVersion: number;
   totalBuyIn: number;
   handsPlayed: number;
@@ -381,6 +382,7 @@ export class PokerTable {
       p.holeCards = [];
       p.lastAction = undefined;
       p.handName = undefined;
+      p.bestCards = undefined;
       p.lastActedRaiseVersion = 0;
       p.handsPlayed = 0;
       p.handsWon = 0;
@@ -499,6 +501,7 @@ export class PokerTable {
       p.holeCards = [];
       p.lastAction = undefined;
       p.handName = undefined;
+      p.bestCards = undefined;
       p.lastActedRaiseVersion = 0;
       p.preAction = undefined;
       // Reset for everyone (not only those dealt in), otherwise a busted player's stale
@@ -1116,6 +1119,7 @@ export class PokerTable {
     for (const p of nonFolded) {
       const res = evaluateSevenCards(p.holeCards, this.communityCards);
       p.handName = res.handName;
+      p.bestCards = bestFiveCards(p.holeCards, this.communityCards);
       evalByPlayerId.set(p.playerId, {
         score: res.score,
         handName: res.handName,
@@ -1231,17 +1235,25 @@ export class PokerTable {
    * Opponent hole cards are NEVER included unless the hand reached showdown with multiple non-folded players.
    */
   public toPlayerView(viewerPlayerId: string): RoomStateView {
-    const isMultiShowdown =
-      this.street === "showdown" &&
-      this.getOrderedPlayers().filter(
-        (p) => p.status === "playing" || p.status === "allin",
-      ).length >= 2;
+    const contenders = this.getOrderedPlayers().filter(
+      (p) => p.status === "playing" || p.status === "allin",
+    ).length;
+    const isMultiShowdown = this.street === "showdown" && contenders >= 2;
+    // All-in with no betting left (the room steps through the remaining streets): hands are
+    // turned face up now, as at a real table, so the runout is watched with the cards shown.
+    const isAllInRunout =
+      this.activeSeat === null &&
+      contenders >= 2 &&
+      (this.street === "preflop" ||
+        this.street === "flop" ||
+        this.street === "turn" ||
+        this.street === "river");
 
     const players: PublicPlayerView[] = this.getOrderedPlayers().map((p) => {
       const isSelf = p.playerId === viewerPlayerId;
-      const shouldRevealAtShowdown =
-        isMultiShowdown && (p.status === "playing" || p.status === "allin");
-      const canSeeCards = isSelf || shouldRevealAtShowdown;
+      const isContender = p.status === "playing" || p.status === "allin";
+      const shouldRevealAtShowdown = isMultiShowdown && isContender;
+      const canSeeCards = isSelf || ((isMultiShowdown || isAllInRunout) && isContender);
 
       return {
         playerId: p.playerId,
@@ -1258,6 +1270,7 @@ export class PokerTable {
         holeCards: canSeeCards && p.holeCards.length > 0 ? [...p.holeCards] : undefined,
         lastAction: p.lastAction,
         handName: shouldRevealAtShowdown ? p.handName : undefined,
+        bestCards: shouldRevealAtShowdown ? p.bestCards : undefined,
         totalBuyIn: p.totalBuyIn,
         leaving: p.leaving || undefined,
       };
