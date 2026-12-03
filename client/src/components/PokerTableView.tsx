@@ -1,9 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   Bot,
   Check,
   Coins,
   Copy,
+  Ellipsis,
   History,
   LogOut,
   Palette,
@@ -28,7 +36,16 @@ import type {
   RoomStateView,
 } from "@holdem/shared";
 import { PlayingCard } from "./PlayingCard";
-import { SeatBadge } from "./SeatBadge";
+import { SeatBadge, type SeatMotion } from "./SeatBadge";
+import { Enter } from "./fx/Enter";
+import { RollingNumber } from "./fx/RollingNumber";
+import {
+  TableFx,
+  type Point,
+  type SeatGeometry,
+  type TableGeometry,
+} from "./fx/TableFx";
+import { FX, computeTransition, dealOrder } from "./fx/timeline";
 import { LedgerModal } from "./LedgerModal";
 import { SettingsModal } from "./SettingsModal";
 import { sfx } from "../utils/sound";
@@ -155,6 +172,61 @@ const PRE_ACTION_LABELS: Record<PreAction["kind"], string> = {
   call_any: "跟任何注",
 };
 
+/** Where a seat's bet sits: just outside the seat block, on the way to the middle of the table. */
+function betSpot(
+  center: Point,
+  w: number,
+  h: number,
+  deck: Point,
+  board: { x: number; y: number; w: number; h: number } | null,
+): Point {
+  const dx = deck.x - center.x;
+  const dy = deck.y - center.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const exit = Math.min(
+    Math.abs(ux) > 1e-6 ? w / 2 / Math.abs(ux) : Infinity,
+    Math.abs(uy) > 1e-6 ? h / 2 / Math.abs(uy) : Infinity,
+  );
+  const along = Math.min(exit + 22, dist * 0.8);
+  const spot = { x: center.x + ux * along, y: center.y + uy * along };
+  // On narrow screens the board spans most of the felt: slide the bet above or below it.
+  if (
+    board &&
+    spot.x > board.x - 32 &&
+    spot.x < board.x + board.w + 32 &&
+    spot.y > board.y - 14 &&
+    spot.y < board.y + board.h + 14
+  ) {
+    spot.y = center.y < board.y + board.h / 2 ? board.y - 16 : board.y + board.h + 16;
+  }
+  return spot;
+}
+
+function sameGeometry(a: TableGeometry | null, b: TableGeometry): boolean {
+  if (!a) return false;
+  const r = (v: number) => Math.round(v);
+  const pt = (p: Point, q: Point) => r(p.x) === r(q.x) && r(p.y) === r(q.y);
+  const ka = Object.keys(a.seats);
+  if (ka.length !== Object.keys(b.seats).length) return false;
+  for (const k of ka) {
+    const sa = a.seats[Number(k)];
+    const sb = b.seats[Number(k)];
+    if (
+      !sb ||
+      !pt(sa.center, sb.center) ||
+      !pt(sa.bet, sb.bet) ||
+      r(sa.width) !== r(sb.width) ||
+      r(sa.height) !== r(sb.height)
+    )
+      return false;
+  }
+  return (
+    r(a.width) === r(b.width) && r(a.height) === r(b.height) && pt(a.pot, b.pot) && pt(a.deck, b.deck)
+  );
+}
+
 export function PokerTableView({
   state,
   socketConnected,
@@ -194,6 +266,9 @@ export function PokerTableView({
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [nowMs, setNowMs] = useState(() => serverNow());
   const [raiseAmount, setRaiseAmount] = useState<number>(0);
+  /** Quick size the player picked (highlighted while the amount still matches it). */
+  const [presetPick, setPresetPick] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   /**
    * Action sent but not yet reflected by the server. On a ~400ms link this gives instant
    * feedback and blocks double clicks; it clears as soon as the table's turnSeq moves on.
@@ -228,6 +303,7 @@ export function PokerTableView({
   useEffect(() => {
     if (avail && (avail.canBet || avail.canRaise)) {
       setRaiseAmount(avail.minBetOrRaiseTo);
+      setPresetPick(null);
     }
   }, [avail?.minBetOrRaiseTo, avail?.canBet, avail?.canRaise, state.handNumber, state.street]);
 
@@ -301,6 +377,107 @@ export function PokerTableView({
     }
     return s;
   }, [state.showdownResults]);
+
+  // ---- Table motion ----
+  // The previous state actually shown, to tell what changed (bets swept, cards revealed...).
+  const prevStateRef = useRef<RoomStateView | null>(null);
+  const transition = useMemo(
+    () => computeTransition(prevStateRef.current, state),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state],
+  );
+  useLayoutEffect(() => {
+    prevStateRef.current = state;
+  }, [state]);
+  // Nothing animates until the table has been laid out once: a page load or rejoin shows the
+  // table as it is, and only later changes move.
+  const hasRenderedRef = useRef(false);
+  const animate = hasRenderedRef.current;
+
+  // Positions of seats and pot inside the table area, for chips and cards that travel.
+  const tableRef = useRef<HTMLDivElement>(null);
+  const potRef = useRef<HTMLSpanElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const seatEls = useRef(new Map<number, HTMLDivElement>());
+  const [geom, setGeom] = useState<TableGeometry | null>(null);
+  const [, setResizeTick] = useState(0);
+  useEffect(() => {
+    const el = tableRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setResizeTick((t) => t + 1));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = tableRef.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return;
+    const deck = { x: box.width / 2, y: box.height / 2 };
+    let board: { x: number; y: number; w: number; h: number } | null = null;
+    if (boardRef.current) {
+      const r = boardRef.current.getBoundingClientRect();
+      if (r.width > 0) board = { x: r.left - box.left, y: r.top - box.top, w: r.width, h: r.height };
+    }
+    const seats: Record<number, SeatGeometry> = {};
+    for (const [seat, node] of seatEls.current) {
+      const r = node.getBoundingClientRect();
+      const center = {
+        x: r.left - box.left + r.width / 2,
+        y: r.top - box.top + r.height / 2,
+      };
+      seats[seat] = {
+        center,
+        width: r.width,
+        height: r.height,
+        bet: betSpot(center, r.width, r.height, deck, board),
+      };
+    }
+    let pot = { x: deck.x, y: box.height * 0.42 };
+    if (potRef.current) {
+      const r = potRef.current.getBoundingClientRect();
+      pot = { x: r.left - box.left + r.width / 2, y: r.top - box.top + r.height / 2 };
+    }
+    const next: TableGeometry = { width: box.width, height: box.height, seats, pot, deck };
+    setGeom((prev) => (sameGeometry(prev, next) ? prev : next));
+  });
+  useEffect(() => {
+    if (geom) hasRenderedRef.current = true;
+  });
+
+  const order = useMemo(() => dealOrder(state), [state]);
+  const motionFor = (seatIndex: number, playerId?: string): SeatMotion => {
+    const g = geom?.seats[seatIndex];
+    const n = order.length;
+    const k = order.indexOf(seatIndex);
+    const revealIdx = transition?.revealSeats.indexOf(seatIndex) ?? -1;
+    const won = Boolean(playerId && winnerIdSet.has(playerId));
+    return {
+      animate,
+      dealFrom: g && geom ? { x: geom.deck.x - g.center.x, y: geom.deck.y - g.center.y } : null,
+      dealDelays: k >= 0 ? [k * FX.dealStagger, (n + k) * FX.dealStagger] : [0, 0],
+      revealDelay: (transition?.revealDelay ?? 0) + Math.max(0, revealIdx) * FX.revealStagger,
+      emphasisDelay: transition?.showdownNew ? transition.highlightAt : 0,
+      chipsDelay:
+        transition?.showdownNew && won ? transition.payoutAt + FX.payoutMs - 60 : 0,
+    };
+  };
+
+  const seatHalfWidth = (seatIndex: number) =>
+    Math.ceil((geom?.seats[seatIndex]?.width ?? 120) / 2) + 4;
+
+  // At showdown, the main pot winner's five cards light up on the board.
+  const boardBest = useMemo(() => {
+    if (state.street !== "showdown") return undefined;
+    const ids = state.showdownResults?.[0]?.winnerIds ?? [];
+    for (const id of ids) {
+      const best = state.players.find((p) => p.playerId === id)?.bestCards;
+      if (best?.length) return best;
+    }
+    return undefined;
+  }, [state.street, state.showdownResults, state.players]);
+  const emphasisDelay = transition?.showdownNew ? transition.highlightAt : 0;
+  const prevBoardCount = transition?.sameHand ? transition.prev.communityCards.length : 0;
 
   const handleCopyInvite = async () => {
     const url = `${window.location.origin}/?room=${state.roomCode}`;
@@ -456,10 +633,13 @@ export function PokerTableView({
   return (
     <div className="flex h-full flex-col bg-slate-950 text-slate-100 select-none">
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/95 px-3 py-2.5 sm:px-5">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-1.5 text-sm sm:text-base font-mono font-bold text-emerald-300">
-            <span>房号 {state.roomCode}</span>
+      <header className="relative z-30 flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/95 px-3 py-2 sm:flex-wrap sm:py-2.5 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-800 px-2.5 py-1.5 text-sm sm:px-3 sm:text-base font-mono font-bold text-emerald-300">
+            <span>
+              <span className="hidden sm:inline">房号 </span>
+              {state.roomCode}
+            </span>
             <button
               type="button"
               onClick={handleCopyInvite}
@@ -474,9 +654,10 @@ export function PokerTableView({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs sm:text-sm text-slate-200">
-            <span className="rounded-lg bg-slate-800 px-2.5 py-1 font-medium">
-              盲注 {state.currentSmallBlind}/{state.currentBigBlind}
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 text-xs sm:text-sm text-slate-200">
+            <span className="shrink-0 rounded-lg bg-slate-800 px-2 sm:px-2.5 py-1 font-medium">
+              <span className="hidden sm:inline">盲注 </span>
+              {state.currentSmallBlind}/{state.currentBigBlind}
             </span>
             {state.config.enableBlindEscalation && (
               <span className="rounded-lg bg-amber-500/20 px-2 py-1 text-xs font-bold text-amber-300">
@@ -515,7 +696,7 @@ export function PokerTableView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="hidden sm:flex flex-wrap items-center gap-1.5 sm:gap-2">
           {canRebuyNow && (
             <button
               type="button"
@@ -647,6 +828,95 @@ export function PokerTableView({
             <span className="hidden sm:inline">离开</span>
           </button>
         </div>
+
+        {/* Phones: one row; everything else lives in the menu */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+          {canRebuyNow && (
+            <button
+              type="button"
+              onClick={() => onRebuy(state.config.startingChips)}
+              className="inline-flex items-center gap-0.5 rounded-xl border border-amber-500/45 bg-amber-500/20 px-2 py-1.5 text-xs font-semibold text-amber-200"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              补码
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="更多操作"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className={`rounded-xl p-2 ${menuOpen ? "bg-slate-700 text-white" : "bg-slate-800 text-slate-200"}`}
+          >
+            <Ellipsis className="h-4 w-4" />
+          </button>
+        </div>
+        {menuOpen && (
+          <>
+            <div className="fixed inset-0 z-40 sm:hidden" onClick={() => setMenuOpen(false)} />
+            <div className="fx-fade-up absolute right-2 top-full z-50 mt-1.5 w-56 rounded-2xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl sm:hidden">
+              {[
+                isHost && emptySeatCount > 0
+                  ? { key: "bot", icon: Bot, label: "添加 1 个 Bot", run: () => onAddBots(1) }
+                  : null,
+                isHost && emptySeatCount > 1
+                  ? {
+                      key: "fill",
+                      icon: Bot,
+                      label: `用 Bot 填满（${emptySeatCount}）`,
+                      run: () => onAddBots(emptySeatCount),
+                    }
+                  : null,
+                isHost && hasBots && canModifyBetweenHands
+                  ? { key: "clear", icon: Trash2, label: "清空 Bot", run: onRemoveBots }
+                  : null,
+                isHost && state.handNumber > 0
+                  ? { key: "restart", icon: RotateCcw, label: "一键重开", run: handleRestartClick, danger: true }
+                  : null,
+                isHost
+                  ? { key: "settings", icon: Settings, label: "房间设置", run: () => setShowSettings(true) }
+                  : null,
+                {
+                  key: "deck",
+                  icon: Palette,
+                  label: fourColor ? "改用双色牌" : "改用四色牌",
+                  run: toggleFourColor,
+                },
+                { key: "ledger", icon: History, label: "战绩流水", run: handleOpenLedger },
+                {
+                  key: "logs",
+                  icon: ScrollText,
+                  label: showLogs ? "关闭牌局日志" : "牌局日志",
+                  run: () => setShowLogs((v) => !v),
+                },
+                {
+                  key: "mute",
+                  icon: muted ? VolumeX : Volume2,
+                  label: muted ? "开启音效" : "静音",
+                  run: toggleMute,
+                },
+                { key: "leave", icon: LogOut, label: "离开房间", run: onLeave, danger: true },
+              ]
+                .filter((x): x is NonNullable<typeof x> => Boolean(x))
+                .map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void item.run();
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium hover:bg-slate-800 ${
+                      "danger" in item && item.danger ? "text-rose-300" : "text-slate-200"
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4 shrink-0" />
+                    {item.label}
+                  </button>
+                ))}
+            </div>
+          </>
+        )}
       </header>
 
       {/* Main Content */}
@@ -668,93 +938,16 @@ export function PokerTableView({
               )}
             </div>
           )}
-          <div className="relative w-full max-w-5xl h-full min-h-[470px] sm:min-h-[540px] max-h-[760px]">
+          <div
+            ref={tableRef}
+            className="relative w-full max-w-5xl h-full min-h-[470px] sm:min-h-[540px] max-h-[760px]"
+          >
             {/* Felt Oval */}
             <div className="poker-rail absolute inset-x-[7%] inset-y-[14%] rounded-[999px] p-3 sm:p-5">
               <div className="poker-felt relative h-full w-full rounded-[999px] border border-emerald-300/25 flex flex-col items-center justify-center px-6 text-center">
-                {/* Street & Pot Header */}
-                <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
-                  <span className="rounded-full bg-black/40 px-3.5 py-1 text-xs sm:text-sm font-semibold text-emerald-200">
-                    {STREET_LABELS[state.street]}
-                  </span>
-                  {state.totalPot > 0 && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/25 border border-amber-400/50 px-4 py-1 text-sm sm:text-base font-mono font-extrabold text-amber-300 shadow">
-                      <Coins className="h-4 w-4" />
-                      总底池 {state.totalPot}
-                    </span>
-                  )}
-                </div>
-
-                {/* Side pots breakdown when > 1 pot */}
-                {state.pots.length > 1 && (
-                  <div className="mb-2.5 flex flex-wrap justify-center gap-2">
-                    {state.pots.map((pot, idx) => (
-                      <span
-                        key={`pot-${idx}`}
-                        className="rounded-lg bg-black/45 px-2.5 py-0.5 text-xs sm:text-sm font-mono font-semibold text-amber-200"
-                      >
-                        {idx === 0 ? "主池" : `边池${idx}`} {pot.amount}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Community Cards */}
-                <div className="my-2 flex items-center justify-center gap-2 sm:gap-3 min-h-[5.8rem] sm:min-h-[7.2rem]">
-                  {state.communityCards.length > 0 ? (
-                    state.communityCards.map((card, i) => (
-                      <PlayingCard
-                        key={`board-${state.handNumber}-${i}-${card}`}
-                        card={card}
-                        size="md"
-                        fourColor={fourColor}
-                      />
-                    ))
-                  ) : state.street === "waiting" ? (
-                    <div className="text-sm sm:text-base font-medium text-emerald-100/80">
-                      {state.players.length < 2
-                        ? "等待更多好友加入（至少 2 人可开局）..."
-                        : isHost
-                          ? "全员就绪，点击下方“开始发牌”"
-                          : "等待房主开始游戏..."}
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* Showdown Summary Banner */}
-                {state.street === "showdown" && state.showdownResults && (
-                  <div className="mt-2.5 max-w-lg rounded-xl border border-emerald-400/50 bg-black/65 px-4 py-2 text-xs sm:text-sm text-emerald-100 shadow-lg">
-                    {state.showdownResults.map((res, idx) => {
-                      const names = res.winnerIds
-                        .map(
-                          (id) =>
-                            state.players.find((p) => p.playerId === id)
-                              ?.nickname ?? id,
-                        )
-                        .join("、");
-                      return (
-                        <div key={`res-${idx}`}>
-                          {state.showdownResults!.length > 1
-                            ? idx === 0
-                              ? "主池："
-                              : `边池${idx}：`
-                            : "本局获胜："}
-                          <span className="font-bold text-amber-300">
-                            {names}
-                          </span>{" "}
-                          (+{res.potAmount})
-                          {res.winningHandName
-                            ? ` · ${res.winningHandName}`
-                            : ""}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
                 {/* Host Start / Next / Pause Buttons */}
                 {isHost && (
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2.5">
                     {canModifyBetweenHands && (
                       <button
                         type="button"
@@ -793,6 +986,126 @@ export function PokerTableView({
                     )}
                   </div>
                 )}
+                {/* Street & Pot Header */}
+                <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
+                  <span className="rounded-full bg-black/40 px-3.5 py-1 text-xs sm:text-sm font-semibold text-emerald-200">
+                    {STREET_LABELS[state.street]}
+                  </span>
+                  {state.totalPot > 0 && (
+                    <span
+                      ref={potRef}
+                      style={
+                        state.street === "showdown"
+                          ? { transitionDelay: `${transition?.showdownNew ? transition.payoutAt + 200 : 0}ms` }
+                          : undefined
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full bg-amber-500/25 border border-amber-400/50 px-4 py-1 text-sm sm:text-base font-mono font-extrabold text-amber-300 shadow transition-opacity duration-500 ${
+                        state.street === "showdown" ? "opacity-40" : ""
+                      }`}
+                    >
+                      <Coins className="h-4 w-4" />
+                      总底池{" "}
+                      <RollingNumber
+                        key={state.handNumber}
+                        value={state.totalPot}
+                        durationMs={350}
+                        className="tabular-nums"
+                      />
+                    </span>
+                  )}
+                </div>
+
+                {/* Side pots breakdown when > 1 pot */}
+                {state.pots.length > 1 && (
+                  <div className="mb-2.5 flex flex-wrap justify-center gap-2">
+                    {state.pots.map((pot, idx) => (
+                      <span
+                        key={`pot-${idx}`}
+                        className="rounded-lg bg-black/45 px-2.5 py-0.5 text-xs sm:text-sm font-mono font-semibold text-amber-200"
+                      >
+                        {idx === 0 ? "主池" : `边池${idx}`} {pot.amount}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Community Cards */}
+                <div className="my-2 flex items-center justify-center gap-2 sm:gap-3 min-h-[5.8rem] sm:min-h-[7.2rem]">
+                  {state.communityCards.length > 0 ? (
+                    <div ref={boardRef} className="flex items-center justify-center gap-2 sm:gap-3">
+                    {state.communityCards.map((card, i) => (
+                      <Enter
+                        key={`board-${state.handNumber}-${i}-${card}`}
+                        fx={animate ? "fx-flip" : null}
+                        style={{
+                          animationDelay: `${
+                            (transition?.boardDelay ?? 0) +
+                            Math.max(0, i - prevBoardCount) * FX.boardStagger
+                          }ms`,
+                        }}
+                      >
+                        <PlayingCard
+                          card={card}
+                          size="md"
+                          fourColor={fourColor}
+                          highlight={Boolean(boardBest?.includes(card))}
+                          dimmed={Boolean(boardBest && !boardBest.includes(card))}
+                          emphasisDelayMs={emphasisDelay}
+                        />
+                      </Enter>
+                    ))}
+                    </div>
+                  ) : state.street === "waiting" ? (
+                    <div className="text-sm sm:text-base font-medium text-emerald-100/80">
+                      {state.players.length < 2
+                        ? "等待更多好友加入（至少 2 人可开局）..."
+                        : isHost
+                          ? "全员就绪，点击“开始发牌”"
+                          : "等待房主开始游戏..."}
+                    </div>
+                  ) : null}
+                </div>
+
+                {/* Showdown Summary Banner */}
+                {state.street === "showdown" && state.showdownResults && (
+                  <Enter
+                    key={`result-${state.handNumber}`}
+                    fx={animate ? "fx-fade-up" : null}
+                    style={
+                      {
+                        "--delay": `${transition?.showdownNew ? (boardBest ? transition.highlightAt : transition.payoutAt) : 0}ms`,
+                      } as CSSProperties
+                    }
+                    className="relative z-20 mt-2.5 max-w-lg rounded-xl border border-emerald-400/50 bg-black/80 px-4 py-2 text-xs sm:text-sm text-emerald-100 shadow-lg backdrop-blur-sm"
+                  >
+                    {state.showdownResults.map((res, idx) => {
+                      const names = res.winnerIds
+                        .map(
+                          (id) =>
+                            state.players.find((p) => p.playerId === id)
+                              ?.nickname ?? id,
+                        )
+                        .join("、");
+                      return (
+                        <div key={`res-${idx}`}>
+                          {state.showdownResults!.length > 1
+                            ? idx === 0
+                              ? "主池："
+                              : `边池${idx}：`
+                            : "本局获胜："}
+                          <span className="font-bold text-amber-300">
+                            {names}
+                          </span>{" "}
+                          (+{res.potAmount})
+                          {res.winningHandName
+                            ? ` · ${res.winningHandName}`
+                            : ""}
+                        </div>
+                      );
+                    })}
+                  </Enter>
+                )}
+
               </div>
             </div>
 
@@ -800,8 +1113,21 @@ export function PokerTableView({
             {seatSlots.map((slot) => (
               <div
                 key={`seat-${slot.seatIndex}`}
-                className="absolute -translate-x-1/2 -translate-y-1/2 z-10"
-                style={{ left: `${slot.xPct}%`, top: `${slot.yPct}%` }}
+                ref={(el) => {
+                  if (el) seatEls.current.set(slot.seatIndex, el);
+                  else seatEls.current.delete(slot.seatIndex);
+                }}
+                className={`absolute -translate-x-1/2 z-10 ${
+                  slot.seatIndex === me?.seatIndex ? "" : "-translate-y-1/2"
+                }`}
+                style={{
+                  // Keep side seats fully on screen on narrow phones.
+                  left: `clamp(${seatHalfWidth(slot.seatIndex)}px, ${slot.xPct}%, calc(100% - ${seatHalfWidth(slot.seatIndex)}px))`,
+                  // Your own seat sits on the bottom edge: it is the tallest block (big cards).
+                  ...(slot.seatIndex === me?.seatIndex
+                    ? { bottom: "0.5%" }
+                    : { top: `${slot.yPct}%` }),
+                }}
               >
                 <SeatBadge
                   player={slot.player}
@@ -828,6 +1154,7 @@ export function PokerTableView({
                   fourColor={fourColor}
                   compact={state.config.maxPlayers >= 7}
                   handNumber={state.handNumber}
+                  motion={motionFor(slot.seatIndex, slot.player?.playerId)}
                   pendingLabel={
                     slot.player?.playerId === state.myPlayerId
                       ? pending?.label
@@ -837,6 +1164,8 @@ export function PokerTableView({
                 />
               </div>
             ))}
+
+            <TableFx state={state} transition={transition} geom={geom} animate={animate} />
           </div>
         </main>
 
@@ -889,12 +1218,17 @@ export function PokerTableView({
                   {BET_PRESETS.map((preset) => {
                     const amount = presetAmount(preset.fraction);
                     const isAllIn = preset.fraction === "allin";
-                    const selected = amount === raiseAmount;
+                    const selected = presetPick === preset.label && amount === raiseAmount;
                     return (
                       <button
                         key={preset.label}
                         type="button"
-                        onClick={() => setRaiseAmount(amount)}
+                        onClick={() => {
+                          setRaiseAmount(amount);
+                          setPresetPick(preset.label);
+                        }}
+                        aria-pressed={selected}
+                        aria-label={`${preset.label} ${amount}`}
                         title={`${avail.canBet ? "下注" : "加注至"} ${amount}`}
                         className={`flex min-w-0 flex-col items-center rounded-xl border px-1 py-1 leading-tight transition sm:min-w-[3.6rem] sm:px-2.5 ${
                           selected
@@ -924,7 +1258,10 @@ export function PokerTableView({
                     max={avail.maxBetOrRaiseTo}
                     step={1}
                     value={raiseAmount}
-                    onChange={(e) => setRaiseAmount(Number(e.target.value))}
+                    onChange={(e) => {
+                      setRaiseAmount(Number(e.target.value));
+                      setPresetPick(null);
+                    }}
                     className="h-2.5 flex-1 cursor-pointer accent-amber-400"
                   />
                   <input
@@ -935,6 +1272,7 @@ export function PokerTableView({
                     onChange={(e) => {
                       const v = Math.floor(Number(e.target.value));
                       setRaiseAmount(Number.isNaN(v) ? avail.minBetOrRaiseTo : v);
+                      setPresetPick(null);
                     }}
                     className="w-24 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-center font-mono text-sm font-bold text-amber-300"
                   />

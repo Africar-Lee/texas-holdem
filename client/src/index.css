@@ -52,3 +52,191 @@
 .active-turn-glow {
   animation: pulseRing 1.4s ease-in-out infinite;
 }
+
+/* ---------------------------------------------------------------------------------------
+ * Table motion. Everything here is short and decorative: game state is applied at once and
+ * these only illustrate the change. Tailwind's translate-* utilities use the separate
+ * `translate` property, so keyframes below compose with them instead of overriding them.
+ * ------------------------------------------------------------------------------------- */
+
+/* Hole cards travel from the middle of the table to the seat (offset in --fx/--fy). */
+.fx-deal {
+  animation: fxDeal 380ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+@keyframes fxDeal {
+  0% {
+    opacity: 0;
+    transform: translate(var(--fx, 0px), var(--fy, 0px)) scale(0.45) rotate(-14deg);
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A card turning face up (board cards, revealed hands). */
+.fx-flip {
+  animation: fxFlip 340ms cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+@keyframes fxFlip {
+  0% {
+    opacity: 0;
+    transform: perspective(700px) rotateY(88deg) translateY(-4px);
+  }
+  1% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(700px) rotateY(0deg);
+  }
+}
+
+/* A bet sliding out from the seat to its spot on the felt. */
+.fx-chip-in {
+  animation: fxChipIn 300ms cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+@keyframes fxChipIn {
+  0% {
+    opacity: 0.2;
+    transform: translate(var(--fx, 0px), var(--fy, 0px)) scale(0.7);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Chips / cards moving between two points (--dx/--dy), e.g. bets into the pot, pot to winner. */
+.fx-fly {
+  animation: fxFly var(--dur, 400ms) cubic-bezier(0.4, 0.05, 0.25, 1) var(--delay, 0ms) both;
+}
+@keyframes fxFly {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  8% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: var(--end-opacity, 0);
+    transform: translate(calc(-50% + var(--dx, 0px)), calc(-50% + var(--dy, 0px)))
+      scale(var(--end-scale, 0.9));
+  }
+}
+
+/* Action bubble above a seat. */
+.fx-bubble {
+  animation: fxBubble 1700ms ease-out both;
+}
+@keyframes fxBubble {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -70%) scale(0.6);
+  }
+  10% {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1.08);
+  }
+  16% {
+    transform: translate(-50%, -100%) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -125%) scale(1);
+  }
+}
+
+/* "+amount" rising from a winner. */
+.fx-float-up {
+  animation: fxFloatUp 1400ms ease-out var(--delay, 0ms) both;
+}
+@keyframes fxFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -30%) scale(0.7);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, -70%) scale(1.15);
+  }
+  24% {
+    transform: translate(-50%, -80%) scale(1);
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -190%) scale(1);
+  }
+}
+
+/* Generic fade/slide in (result banner). */
+.fx-fade-up {
+  animation: fxFadeUp 320ms ease-out var(--delay, 0ms) both;
+}
+@keyframes fxFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Casino chip: striped edge, solid centre with a thin ring. Colour in --chip. */
+.poker-chip {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: conic-gradient(
+    #f8fafc 0 8%,
+    var(--chip, #f59e0b) 0 25%,
+    #f8fafc 0 33%,
+    var(--chip, #f59e0b) 0 50%,
+    #f8fafc 0 58%,
+    var(--chip, #f59e0b) 0 75%,
+    #f8fafc 0 83%,
+    var(--chip, #f59e0b) 0
+  );
+  box-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.45),
+    0 2px 3px rgba(0, 0, 0, 0.35);
+}
+.poker-chip::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 9999px;
+  background: var(--chip, #f59e0b);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-deal,
+  .fx-flip,
+  .fx-chip-in,
+  .fx-fade-up {
+    animation: none !important;
+  }
+  .fx-fly,
+  .fx-bubble,
+  .fx-float-up {
+    display: none;
+  }
+}
