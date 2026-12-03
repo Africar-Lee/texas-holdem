@@ -5,9 +5,9 @@ const SUIT_META_FOUR_COLOR: Record<
   { symbol: string; colorClass: string; bgTint: string }
 > = {
   s: { symbol: "♠", colorClass: "text-slate-950", bgTint: "bg-white" },
-  h: { symbol: "♥", colorClass: "text-red-600", bgTint: "bg-red-50/40" },
-  d: { symbol: "♦", colorClass: "text-blue-600", bgTint: "bg-blue-50/45" },
-  c: { symbol: "♣", colorClass: "text-emerald-700", bgTint: "bg-emerald-50/40" },
+  h: { symbol: "♥", colorClass: "text-red-600", bgTint: "bg-[#fff5f5]" },
+  d: { symbol: "♦", colorClass: "text-blue-600", bgTint: "bg-[#f0f6ff]" },
+  c: { symbol: "♣", colorClass: "text-emerald-700", bgTint: "bg-[#f1fcf5]" },
 };
 
 const SUIT_META_CLASSIC: Record<

@@ -5,6 +5,7 @@ export interface PotContributor {
   seatIndex: number;
   totalBetInHand: number;
   folded: boolean;
+  isAllIn?: boolean;
 }
 
 /**
@@ -29,9 +30,15 @@ export function calculatePots(contributors: PotContributor[]): PotView[] {
       : [];
   }
 
-  const uniqueLevels = Array.from(
-    new Set(nonFolded.map((c) => c.totalBetInHand)),
-  ).sort((a, b) => a - b);
+  const maxNonFolded = Math.max(...nonFolded.map((c) => c.totalBetInHand));
+  // Split pots only at all-in player bet caps (plus the overall max bet level)
+  // so unacted players in an active betting round do not create phantom side pots.
+  const allInLevels = nonFolded
+    .filter((c) => c.isAllIn)
+    .map((c) => c.totalBetInHand);
+  const uniqueLevels = Array.from(new Set([...allInLevels, maxNonFolded])).sort(
+    (a, b) => a - b,
+  );
 
   const pots: PotView[] = [];
   let prevLevel = 0;
@@ -45,7 +52,7 @@ export function calculatePots(contributors: PotContributor[]): PotView[] {
     }
 
     const eligiblePlayerIds = nonFolded
-      .filter((c) => c.totalBetInHand >= level)
+      .filter((c) => c.totalBetInHand >= level || !c.isAllIn)
       .map((c) => c.playerId);
 
     if (sliceAmount > 0) {
@@ -68,7 +75,6 @@ export function calculatePots(contributors: PotContributor[]): PotView[] {
   }
 
   // Edge guard: if any folded player somehow put more than max non-folded bet, attach to last pot
-  const maxNonFolded = uniqueLevels[uniqueLevels.length - 1] ?? 0;
   let extraDeadMoney = 0;
   for (const c of contributors) {
     if (c.folded && c.totalBetInHand > maxNonFolded) {

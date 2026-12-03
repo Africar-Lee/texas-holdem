@@ -860,6 +860,7 @@ export class PokerTable {
         seatIndex: p.seatIndex,
         totalBetInHand: p.totalBetInHand,
         folded: p.status === "folded" || p.status === "sitting_out",
+        isAllIn: p.status === "allin",
       }));
     this.pots = calculatePots(contributors);
   }
