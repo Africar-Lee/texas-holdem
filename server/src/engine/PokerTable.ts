@@ -5,6 +5,7 @@ import type {
   Card,
   PlayerStatus,
   PotView,
+  PreAction,
   PublicPlayerView,
   RoomConfig,
   RoomStateView,
@@ -12,6 +13,7 @@ import type {
   Street,
 } from "@holdem/shared";
 import { createDeck, shuffleDeck } from "./deck.js";
+import { GameError } from "./errors.js";
 import { evaluateSevenCards } from "./evaluator.js";
 import { calculatePots, distributePotChips } from "./pots.js";
 
@@ -36,6 +38,13 @@ export interface InternalPlayer {
   handsPlayed: number;
   handsWon: number;
   chipsAtHandStart: number;
+  /**
+   * Left the room while still involved in the current hand. The player stays seated
+   * (so their chips stay in the pot and an all-in hand stays live) and is removed
+   * when the next hand starts.
+   */
+  leaving: boolean;
+  preAction?: PreAction;
 }
 
 export interface HandFinishedEvent {
@@ -70,6 +79,12 @@ export class PokerTable {
   public bbSeat: number | null = null;
   public activeSeat: number | null = null;
   public turnDeadline: number | null = null;
+  /**
+   * Monotonic counter that changes whenever the decision point changes
+   * (an action is taken, a street is dealt, a hand starts or ends).
+   * Clients echo it with their action so stale clicks can be rejected.
+   */
+  public turnSeq = 0;
 
   public communityCards: Card[] = [];
   public pots: PotView[] = [];
@@ -193,6 +208,7 @@ export class PokerTable {
       handsPlayed: 0,
       handsWon: 0,
       chipsAtHandStart: this.config.startingChips,
+      leaving: false,
     };
 
     this.playersBySeat.set(seatIndex, player);
@@ -200,31 +216,53 @@ export class PokerTable {
     return player;
   }
 
-  public removePlayer(playerId: string): { wasHost: boolean } {
-    const player = this.getPlayer(playerId);
-    if (!player) return { wasHost: false };
+  public isHandInProgress(): boolean {
+    return this.street !== "waiting" && this.street !== "showdown";
+  }
 
-    if (
-      this.phase === "playing" &&
-      this.street !== "waiting" &&
-      this.street !== "showdown" &&
-      player.status === "playing"
-    ) {
-      // Auto-fold if leaving mid-hand
-      this.act(playerId, "fold");
-    }
+  /**
+   * Removes a player from the table.
+   *
+   * If the player is still involved in the current hand (holding cards, or with chips in the pot),
+   * they are NOT deleted right away: deleting them would drop their contribution from the pot.
+   * Instead they are folded (if still able to act) and marked `leaving`; the seat is freed when
+   * the next hand starts. An all-in player who leaves keeps a live hand, as in a casino.
+   */
+  public removePlayer(playerId: string): { wasHost: boolean; deferred: boolean } {
+    const player = this.getPlayer(playerId);
+    if (!player || player.leaving) return { wasHost: false, deferred: false };
 
     const wasHost = player.isHost;
-    this.playersBySeat.delete(player.seatIndex);
-    this.addLog(`${player.nickname} 离开了牌桌`, "system");
-
     if (wasHost) {
-      const next = this.getOrderedPlayers().find((p) => !p.isBot);
+      player.isHost = false;
+      const next = this.getOrderedPlayers().find(
+        (p) => !p.isBot && !p.leaving && p.playerId !== playerId,
+      );
       if (next) {
         next.isHost = true;
         this.addLog(`${next.nickname} 成为新房主`, "system");
       }
     }
+
+    const involvedInHand =
+      this.isHandInProgress() &&
+      (player.status === "playing" ||
+        player.status === "allin" ||
+        player.totalBetInHand > 0);
+
+    if (involvedInHand) {
+      player.leaving = true;
+      player.connected = false;
+      player.preAction = undefined;
+      this.addLog(`${player.nickname} 离开了牌桌（本局结束后离座）`, "system");
+      if (player.status === "playing") {
+        this.foldOutOfTurn(player);
+      }
+      return { wasHost, deferred: true };
+    }
+
+    this.playersBySeat.delete(player.seatIndex);
+    this.addLog(`${player.nickname} 离开了牌桌`, "system");
 
     // If too few players remain during lobby/showdown
     if (this.getOrderedPlayers().length < 2 && this.street === "showdown") {
@@ -232,7 +270,48 @@ export class PokerTable {
       this.street = "waiting";
     }
 
-    return { wasHost };
+    return { wasHost, deferred: false };
+  }
+
+  /** Deletes players that left during the previous hand. Only valid between hands. */
+  private purgeLeavingPlayers(): void {
+    for (const p of this.getOrderedPlayers()) {
+      if (p.leaving) {
+        this.playersBySeat.delete(p.seatIndex);
+      }
+    }
+  }
+
+  /**
+   * Folds a player regardless of whose turn it is (used when a player leaves mid-hand).
+   */
+  private foldOutOfTurn(player: InternalPlayer): void {
+    if (player.status !== "playing") return;
+    if (this.activeSeat === player.seatIndex) {
+      this.act(player.playerId, "fold");
+      return;
+    }
+
+    player.status = "folded";
+    player.lastAction = "弃牌";
+    this.addLog(`${player.nickname} 弃牌`, "action");
+
+    const nonFolded = this.getOrderedPlayers().filter(
+      (p) => p.status === "playing" || p.status === "allin",
+    );
+    if (nonFolded.length === 1) {
+      this.turnSeq += 1;
+      this.resolveAllFolded(nonFolded[0]);
+      return;
+    }
+
+    this.updatePotsSnapshot();
+    // Removing a player who was not on the clock can still close the betting round,
+    // e.g. the only remaining opponent of an all-in player leaves.
+    if (this.isBettingRoundComplete()) {
+      this.turnSeq += 1;
+      this.finishBettingRound(this.hooks.stepByStepRunout ?? false);
+    }
   }
 
   public rebuy(playerId: string, amount?: number): number {
@@ -258,6 +337,8 @@ export class PokerTable {
     );
     player.chips += addAmount;
     player.totalBuyIn += addAmount;
+    // A rebuy is not a hand result: keep it out of the current hand's win/loss delta.
+    player.chipsAtHandStart += addAmount;
     if (player.status === "sitting_out") {
       player.status = "sitting";
     }
@@ -270,8 +351,10 @@ export class PokerTable {
    * resets handNumber/blindLevel/dealer/pots, and optionally starts hand #1 immediately.
    */
   public resetGame(autoStart = true): void {
+    this.purgeLeavingPlayers();
     this.phase = "lobby";
     this.street = "waiting";
+    this.turnSeq += 1;
     this.handNumber = 0;
     this.blindLevel = 1;
     this.currentSmallBlind = this.config.smallBlind;
@@ -302,6 +385,7 @@ export class PokerTable {
       p.handsPlayed = 0;
       p.handsWon = 0;
       p.status = "sitting";
+      p.preAction = undefined;
     }
 
     this.addLog(
@@ -392,7 +476,7 @@ export class PokerTable {
 
   public getEligibleCount(): number {
     return this.getOrderedPlayers().filter(
-      (p) => p.chips > 0 && p.status !== "sitting_out",
+      (p) => p.chips > 0 && p.status !== "sitting_out" && !p.leaving,
     ).length;
   }
 
@@ -407,6 +491,8 @@ export class PokerTable {
       throw new Error("当前牌局尚未结束");
     }
 
+    this.purgeLeavingPlayers();
+
     for (const p of this.playersBySeat.values()) {
       p.currentBet = 0;
       p.totalBetInHand = 0;
@@ -414,6 +500,10 @@ export class PokerTable {
       p.lastAction = undefined;
       p.handName = undefined;
       p.lastActedRaiseVersion = 0;
+      p.preAction = undefined;
+      // Reset for everyone (not only those dealt in), otherwise a busted player's stale
+      // value produces a phantom loss in every later hand's ledger entry.
+      p.chipsAtHandStart = p.chips;
       if (p.chips <= 0) {
         p.status = "sitting_out";
       } else if (p.status !== "sitting_out") {
@@ -433,6 +523,7 @@ export class PokerTable {
 
     this.phase = "playing";
     this.handNumber += 1;
+    this.turnSeq += 1;
     this.recomputeCurrentBlinds();
 
     this.street = "preflop";
@@ -593,6 +684,10 @@ export class PokerTable {
     if (!player || player.playerId !== playerId) {
       throw new Error("还没轮到你操作");
     }
+    // Without this an unknown type matched no case below and silently passed the turn on.
+    if (!["fold", "check", "call", "bet", "raise"].includes(type)) {
+      throw new Error("无效的操作类型");
+    }
 
     const avail = this.getAvailableActions(playerId);
     if (!avail) {
@@ -603,6 +698,8 @@ export class PokerTable {
       case "fold": {
         player.status = "folded";
         player.lastAction = "弃牌";
+        player.preAction = undefined;
+        this.turnSeq += 1;
         this.addLog(`${player.nickname} 弃牌`, "action");
 
         const nonFolded = this.getOrderedPlayers().filter(
@@ -703,12 +800,119 @@ export class PokerTable {
       }
     }
 
+    // Validation passed and the action was applied (fold already bumped above).
+    if (type !== "fold") this.turnSeq += 1;
+    player.preAction = undefined;
+
     this.updatePotsSnapshot();
 
     if (this.isBettingRoundComplete()) {
       this.finishBettingRound(this.hooks.stepByStepRunout ?? false);
     } else {
+      this.revalidatePreActions();
       this.activeSeat = this.findNextActingSeat(player.seatIndex);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pre-actions ("预选操作"): chosen while waiting, executed by the server the moment
+  // the turn arrives, so a player on a 400ms link doesn't pay a round trip every turn.
+  // ---------------------------------------------------------------------------
+
+  private callAmountFor(player: InternalPlayer): number {
+    return Math.min(
+      player.chips,
+      Math.max(0, this.currentHighestBet - player.currentBet),
+    );
+  }
+
+  private isPreActionStillValid(player: InternalPlayer, pre: PreAction): boolean {
+    const toCall = this.callAmountFor(player);
+    switch (pre.kind) {
+      case "check_fold":
+      case "call_any":
+        return true;
+      case "check":
+        return toCall === 0;
+      case "call":
+        return toCall > 0 && toCall === pre.amount;
+      default:
+        return false;
+    }
+  }
+
+  /** Drops pre-actions that the latest bet made meaningless (e.g. "check" after someone bet). */
+  private revalidatePreActions(): void {
+    for (const p of this.playersBySeat.values()) {
+      if (p.preAction && !this.isPreActionStillValid(p, p.preAction)) {
+        p.preAction = undefined;
+      }
+    }
+  }
+
+  private clearAllPreActions(): void {
+    for (const p of this.playersBySeat.values()) {
+      p.preAction = undefined;
+    }
+  }
+
+  public setPreAction(playerId: string, pre: PreAction | null): void {
+    const player = this.getPlayer(playerId);
+    if (!player) throw new Error("玩家不在房间中");
+
+    if (pre === null) {
+      player.preAction = undefined;
+      return;
+    }
+
+    const validKinds = ["check_fold", "check", "call", "call_any"];
+    if (!pre || !validKinds.includes(pre.kind)) {
+      throw new Error("无效的预选操作");
+    }
+    if (!this.isHandInProgress() || player.status !== "playing") {
+      throw new GameError("STALE", "当前无法预选操作");
+    }
+    // Once it's your turn you act directly; a pre-action arriving now was chosen against an
+    // older view of the table, so don't execute something the player may not have meant.
+    if (this.activeSeat === player.seatIndex) {
+      throw new GameError("STALE", "已轮到你行动");
+    }
+    const normalized: PreAction =
+      pre.kind === "call"
+        ? { kind: "call", amount: Math.floor(Number(pre.amount)) }
+        : { kind: pre.kind };
+    if (!this.isPreActionStillValid(player, normalized)) {
+      throw new GameError("STALE", "下注已变化，预选已失效");
+    }
+    player.preAction = normalized;
+  }
+
+  /**
+   * Consumes the active player's pre-action and returns the action to perform,
+   * or null if there is none or it no longer applies.
+   */
+  public takePreActionDecision(
+    playerId: string,
+  ): { type: ActionType; amount?: number } | null {
+    const player = this.getPlayer(playerId);
+    if (!player?.preAction) return null;
+    const pre = player.preAction;
+    player.preAction = undefined;
+
+    const avail = this.getAvailableActions(playerId);
+    if (!avail || !this.isPreActionStillValid(player, pre)) return null;
+
+    switch (pre.kind) {
+      case "check_fold":
+        return { type: avail.canCheck ? "check" : "fold" };
+      case "check":
+        return avail.canCheck ? { type: "check" } : null;
+      case "call":
+        return avail.canCall ? { type: "call" } : null;
+      case "call_any":
+        return { type: avail.canCheck ? "check" : "call" };
+      default:
+        return null;
     }
   }
 
@@ -742,6 +946,8 @@ export class PokerTable {
    * with `activeSeat = null` so the server can animate Flop/Turn/River delays.
    */
   public finishBettingRound(stepByStepRunout = false): void {
+    // Pre-actions are per street.
+    this.clearAllPreActions();
     this.refundUncalledBet();
     this.updatePotsSnapshot();
 
@@ -792,6 +998,7 @@ export class PokerTable {
     if (this.street === "waiting" || this.street === "showdown") return;
     if (this.activeSeat !== null) return;
 
+    this.turnSeq += 1;
     if (this.street === "river") {
       this.resolveShowdown();
     } else {
@@ -866,6 +1073,7 @@ export class PokerTable {
   }
 
   private resolveAllFolded(survivor: InternalPlayer): void {
+    this.clearAllPreActions();
     this.refundUncalledBet();
     this.updatePotsSnapshot();
 
@@ -893,6 +1101,7 @@ export class PokerTable {
   }
 
   private resolveShowdown(): void {
+    this.clearAllPreActions();
     this.refundUncalledBet();
     this.updatePotsSnapshot();
 
@@ -1050,8 +1259,11 @@ export class PokerTable {
         lastAction: p.lastAction,
         handName: shouldRevealAtShowdown ? p.handName : undefined,
         totalBuyIn: p.totalBuyIn,
+        leaving: p.leaving || undefined,
       };
     });
+
+    const viewer = this.getPlayer(viewerPlayerId);
 
     const totalPot = this.pots.reduce((s, p) => s + p.amount, 0);
     const minRaiseTo =
@@ -1073,6 +1285,7 @@ export class PokerTable {
       bbSeat: this.bbSeat,
       activeSeat: this.activeSeat,
       turnDeadline: this.turnDeadline,
+      turnSeq: this.turnSeq,
       communityCards: [...this.communityCards],
       pots: this.pots.map((p) => ({
         amount: p.amount,
@@ -1086,6 +1299,7 @@ export class PokerTable {
       logs: [...this.logs],
       myPlayerId: viewerPlayerId,
       availableActions: this.getAvailableActions(viewerPlayerId),
+      myPreAction: viewer?.preAction ? { ...viewer.preAction } : undefined,
     };
   }
 
