@@ -26,13 +26,20 @@ const SUIT_PALETTE_CLASSIC: Record<string, SuitStyle> = {
 interface PlayingCardProps {
   card?: Card;
   faceDown?: boolean;
-  size?: "xs" | "sm" | "md" | "lg";
+  size?: "xs" | "reveal" | "sm" | "md" | "lg";
+  /** Part of the winning five: lifted with a gold ring. */
   highlight?: boolean;
+  /** Not part of the winning five: pushed back. */
+  dimmed?: boolean;
+  /** Delay before highlight/dim take effect (so they land on cue at showdown). */
+  emphasisDelayMs?: number;
   fourColor?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<PlayingCardProps["size"]>, string> = {
   xs: "w-9 h-13 sm:w-11 sm:h-15 text-xs rounded-md",
+  /** Opponent's hand turned face up: stays compact on phones. */
+  reveal: "w-9 h-13 sm:w-14 sm:h-20 text-xs sm:text-base rounded-md sm:rounded-lg !p-1 sm:!p-2",
   sm: "w-12 h-17 sm:w-14 sm:h-20 text-sm sm:text-base rounded-lg",
   md: "w-15 h-22 sm:w-20 sm:h-28 text-base sm:text-xl rounded-xl",
   lg: "w-18 h-26 sm:w-22 sm:h-31 text-lg sm:text-2xl rounded-xl",
@@ -163,6 +170,8 @@ export function PlayingCard({
   faceDown = false,
   size = "md",
   highlight = false,
+  dimmed = false,
+  emphasisDelayMs = 0,
   fourColor = true,
 }: PlayingCardProps) {
   const sizeCls = SIZE_CLASSES[size];
@@ -170,7 +179,7 @@ export function PlayingCard({
   if (faceDown || !card) {
     return (
       <div
-        className={`${sizeCls} relative select-none border-2 border-indigo-300/60 bg-gradient-to-br from-indigo-700 via-blue-900 to-slate-950 shadow-lg flex items-center justify-center overflow-hidden animate-deal`}
+        className={`${sizeCls} relative select-none border-2 border-indigo-300/60 bg-gradient-to-br from-indigo-700 via-blue-900 to-slate-950 shadow-lg flex items-center justify-center overflow-hidden`}
       >
         <div className="w-[78%] h-[80%] rounded border border-amber-300/40 bg-[radial-gradient(#a5b4fc_1.2px,transparent_1.2px)] [background-size:6px_6px] opacity-90" />
       </div>
@@ -185,14 +194,14 @@ export function PlayingCard({
 
   return (
     <div
-      style={{ color: meta.hex }}
-      className={`${sizeCls} bg-white relative select-none border-2 ${
+      style={{ color: meta.hex, transitionDelay: `${emphasisDelayMs}ms` }}
+      className={`${sizeCls} bg-white relative select-none border-2 transition-[translate,opacity,filter,box-shadow,border-color] duration-300 ${
         highlight
-          ? "border-amber-400 ring-3 ring-amber-400/80 -translate-y-1.5"
+          ? "border-amber-400 ring-3 ring-amber-400/80 -translate-y-1.5 shadow-[0_0_18px_rgba(251,191,36,0.55)]"
           : isAce
             ? "border-slate-300 shadow-2xl"
             : "border-slate-200 shadow-xl"
-      } flex flex-col justify-between p-2 font-black leading-none animate-deal overflow-hidden`}
+      } ${dimmed ? "opacity-45 brightness-75 saturate-50" : ""} flex flex-col justify-between p-2 font-black leading-none overflow-hidden`}
     >
       {/* Subtle decorative inner frame for Aces */}
       {isAce && (

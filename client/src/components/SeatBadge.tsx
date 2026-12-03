@@ -1,6 +1,24 @@
+import type { CSSProperties } from "react";
 import { Bot, Crown, LogOut, WifiOff, UserX } from "lucide-react";
 import type { PublicPlayerView } from "@holdem/shared";
 import { PlayingCard } from "./PlayingCard";
+import { Enter } from "./fx/Enter";
+import { RollingNumber } from "./fx/RollingNumber";
+
+export interface SeatMotion {
+  /** Cards mounting from now on may animate (false on the very first render of the table). */
+  animate: boolean;
+  /** Offset from this seat to the dealing point, in px. */
+  dealFrom: { x: number; y: number } | null;
+  /** Deal delay for this seat's first and second card. */
+  dealDelays: [number, number];
+  /** Delay before this seat's hand flips face up, if it is revealed in this update. */
+  revealDelay: number;
+  /** When the winning-hand highlight lands (showdown). */
+  emphasisDelay: number;
+  /** When this seat's stack starts counting to its new value. */
+  chipsDelay: number;
+}
 
 interface SeatBadgeProps {
   player?: PublicPlayerView;
@@ -19,6 +37,7 @@ interface SeatBadgeProps {
   handNumber: number;
   /** Own action sent but not yet confirmed by the server (shown optimistically). */
   pendingLabel?: string;
+  motion: SeatMotion;
   onKick?: (playerId: string) => void;
 }
 
@@ -37,6 +56,7 @@ export function SeatBadge({
   compact = false,
   handNumber,
   pendingLabel,
+  motion,
   onKick,
 }: SeatBadgeProps) {
   if (!player) {
@@ -52,10 +72,21 @@ export function SeatBadge({
   }
 
   const isFolded = player.status === "folded" || player.status === "sitting_out";
+  const best = isWinner ? player.bestCards : undefined;
+
+  const dealStyle = (idx: number): CSSProperties | undefined =>
+    motion.dealFrom
+      ? ({
+          "--fx": `${motion.dealFrom.x}px`,
+          "--fy": `${motion.dealFrom.y}px`,
+          animationDelay: `${motion.dealDelays[idx]}ms`,
+        } as CSSProperties)
+      : undefined;
+  const dealFx = motion.animate && motion.dealFrom ? "fx-deal" : null;
 
   return (
     <div
-      className={`relative flex flex-col items-center transition-opacity ${
+      className={`relative flex flex-col items-center transition-opacity duration-300 ${
         isFolded ? "opacity-55" : "opacity-100"
       }`}
     >
@@ -69,29 +100,47 @@ export function SeatBadge({
       >
         {player.holeCards && player.holeCards.length > 0 ? (
           player.holeCards.map((c, idx) => (
-            <PlayingCard
+            <Enter
               key={`${player.playerId}-${handNumber}-card-${idx}`}
-              card={c}
-              size={isSelf ? "lg" : "sm"}
-              highlight={isWinner}
-              fourColor={fourColor}
-            />
+              // Your own cards arrive with the deal; anyone else's are being turned over.
+              fx={motion.animate ? (isSelf ? dealFx : "fx-flip") : null}
+              style={
+                isSelf
+                  ? dealStyle(idx)
+                  : { animationDelay: `${motion.revealDelay + idx * 90}ms` }
+              }
+            >
+              <PlayingCard
+                card={c}
+                size={isSelf ? "lg" : "reveal"}
+                highlight={Boolean(best?.includes(c))}
+                dimmed={Boolean(best && !best.includes(c))}
+                emphasisDelayMs={motion.emphasisDelay}
+                fourColor={fourColor}
+              />
+            </Enter>
           ))
         ) : player.hasCards ? (
-          <>
-            <PlayingCard key={`${player.playerId}-${handNumber}-back-0`} faceDown size="xs" />
-            <PlayingCard key={`${player.playerId}-${handNumber}-back-1`} faceDown size="xs" />
-          </>
+          [0, 1].map((idx) => (
+            <Enter
+              key={`${player.playerId}-${handNumber}-back-${idx}`}
+              fx={dealFx}
+              style={dealStyle(idx)}
+            >
+              <PlayingCard faceDown size="xs" />
+            </Enter>
+          ))
         ) : null}
       </div>
 
       {/* Player nameplate */}
       <div
+        style={isWinner ? { transitionDelay: `${motion.emphasisDelay}ms` } : undefined}
         className={`relative ${
           compact && !isSelf
             ? "w-24 sm:w-36 px-2 py-1.5"
             : "w-30 sm:w-44 px-3 py-2"
-        } rounded-2xl border-2 shadow-xl backdrop-blur-md transition ${
+        } rounded-2xl border-2 shadow-xl backdrop-blur-md transition duration-300 ${
           isActive
             ? "border-amber-400 bg-slate-900/95 active-turn-glow"
             : isWinner
@@ -155,9 +204,12 @@ export function SeatBadge({
         </div>
 
         <div className="mt-1 flex items-center justify-between gap-1 text-xs sm:text-sm">
-          <span className="font-mono text-sm sm:text-base font-extrabold text-amber-300">
-            {player.chips}
-          </span>
+          <RollingNumber
+            value={player.chips}
+            delayMs={motion.chipsDelay}
+            durationMs={isWinner ? 700 : 400}
+            className="font-mono text-sm sm:text-base font-extrabold tabular-nums text-amber-300"
+          />
           {player.handName ? (
             <span className="truncate text-[10px] sm:text-xs font-bold text-emerald-300">
               {player.handName}
@@ -191,13 +243,6 @@ export function SeatBadge({
           </div>
         )}
       </div>
-
-      {/* Current street bet pill */}
-      {player.currentBet > 0 && (
-        <div className="mt-1 rounded-full border border-amber-400/60 bg-slate-950/90 px-2.5 py-0.5 text-[11px] sm:text-xs font-mono font-bold text-amber-300 shadow-md">
-          下注 {player.currentBet}
-        </div>
-      )}
     </div>
   );
 }
