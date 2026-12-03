@@ -1,63 +1,185 @@
-# 好友德州扑克（Texas Hold'em Web）
+# ♠ 好友德州扑克 · Texas Hold'em Web
 
-轻量、低资源占用的 2-9 人联机无限注德州扑克网页版（重点优化 5-6 人牌桌与手机/PC 响应式体验），适合部署在 2C2G 低带宽阿里云轻量服务器。
-
-## 核心特性
-- **服务端权威防作弊**：洗牌、发牌、下注校验、底牌隔离全部在服务端完成，对手未摊牌底牌绝不下发到客户端。
-- **完整无限注规则**：庄家位轮转、大小盲自动下注（含 2 人 Heads-Up 特殊盲注与行动顺序）、多级边池拆分、平分底池与奇数筹码顺时针分配、短筹码 All-in 不重开加注判定。
-- **好友开黑体验**：免注册，输入昵称即可创建/加入私人房间（支持可选密码与一键复制邀请链接）、自定义初始筹码与盲注、自动升盲、中途补码（Rebuy）、行动倒计时、1/2/3/4/满池/All-in 快捷加注、Web Audio 合成音效、牌局日志与极简战绩流水持久化。
-- **断线重连**：基于 `localStorage` 保存临时 `sessionToken`，刷新页面或手机切后台后自动回到原座位。
-- **超低带宽占用**：扑克牌与音效均通过前端 SVG/CSS/Web Audio 实现，首屏生产包 Gzip 后仅约 **80 KB**。
+轻量级、低内存占用的 **2–9 人联机无限注德州扑克（No-Limit Texas Hold'em）** 网页应用。专为朋友私下开黑与 **2C2G / 低带宽云服务器** 设计，无需注册账号、无需安装 App，打开浏览器即可开局。
 
 ---
 
-## 本地开发与测试
+## ✨ 核心特性
+
+- **服务端权威防作弊**：洗牌（`node:crypto` `randomInt`）、发牌、下注校验与视角裁剪全部在服务端完成；未到多人摊牌阶段，对手底牌绝对不会下发到客户端。
+- **完整无限注规则与边界保障**：
+  - 庄家位（Button）顺时针轮转，自动识别 **2 人局（Heads-Up）** 特殊规则（庄家即小盲，翻前先行动、翻后后行动）。
+  - 多人不同筹码 All-in 自动拆分**主池 / 多级边池**，自动退还未被跟注的超额筹码（Uncalled Bet）。
+  - **平分底池（Split Pot）** 整数结算，余数筹码按标准规则从庄位左侧起顺时针分配。
+  - 精确处理 **短筹码 All-in（Short All-in）**：未达到最小加注增量时不重开已行动玩家的加注权。
+- **好友私房与便捷体验**：
+  - 免注册入座：输入昵称即可建房或凭 6 位房号加入（支持可选密码与 `?room=XXXXXX` 一键邀请链接）。
+  - 房主可配置座位数（2–9 人，默认优化 5–6 人椭圆牌桌）、初始筹码、大小盲注、按手数自动升盲、是否允许中途补码（Rebuy）、操作倒计时。
+  - **断线重连**：基于 `localStorage` 保存临时 `sessionToken`，刷新网页或手机切后台断线后无缝回到原座位。
+  - **交互与音效**：`1/2 池`、`3/4 池`、`满池`、`All-in` 快捷下注、滑块调节、牌局操作日志、以及可静音的 Web Audio 合成音效。
+- **极简战绩流水**：通过原子写入 JSON 文件（`data/ledger-<roomCode>.json`）持久化每间房的带入、补码与每局筹码盈亏明细，无原生 C++ 依赖，低配服务器零编译风险。
+- **极致轻量化**：扑克牌面与牌桌质感全部由纯 CSS/SVG 实现，生产环境前端首屏资源 Gzip 后仅约 **80 KB**，服务端运行内存约 **24–75 MB**。
+
+---
+
+## 🧱 技术栈与项目结构
+
+| 模块 | 技术选型 | 说明 |
+| :--- | :--- | :--- |
+| **共享类型** (`shared/`) | TypeScript | 前后端共享状态视图、Socket 事件与载荷类型 |
+| **服务端** (`server/`) | Node.js 22 + Express + Socket.IO + `@pokertools/evaluator` | 状态机、房间与倒计时管理、防作弊视图分发、JSON 流水 |
+| **前端** (`client/`) | React 18 + TypeScript + Vite + Tailwind CSS + `lucide-react` | 响应式椭圆牌桌（PC / 手机浏览器适配）、SVG 扑克牌、Web Audio 音效 |
+| **测试** (`server/`) | Vitest + `socket.io-client` | 牌桌规则单元测试 + Socket.IO 端到端集成测试 |
+
+```text
+texas-holdem/
+├── shared/                     # @holdem/shared 共享类型定义
+│   └── src/types.ts
+├── server/                     # @holdem/server 后端与核心引擎
+│   └── src/
+│       ├── engine/
+│       │   ├── deck.ts         # Fisher-Yates 安全洗牌
+│       │   ├── evaluator.ts    # @pokertools/evaluator 7张牌评估封装
+│       │   ├── pots.ts         # 主池/边池拆解与余数筹码分配
+│       │   ├── PokerTable.ts   # 无限注德州状态机与视角裁剪
+│       │   └── __tests__/      # 引擎边界单元测试
+│       ├── rooms/
+│       │   ├── RoomManager.ts  # 房间、倒计时、重连、All-in分步亮牌
+│       │   └── __tests__/      # Socket.IO 集成测试
+│       ├── storage/ledger.ts   # 极简战绩流水持久化
+│       └── index.ts            # Express + Socket.IO 入口与静态资源托管
+├── client/                     # @holdem/client React 前端
+│   └── src/
+│       ├── components/         # Lobby、PokerTableView、SeatBadge、PlayingCard、弹窗等
+│       └── utils/sound.ts      # Web Audio API 合成音效
+├── deploy/                     # 生产部署配置
+│   ├── Dockerfile.prod         # 基于本地预构建 dist 的极轻量化镜像
+│   ├── docker-compose.prod.yml # 生产 Compose（限制 256MB 内存）
+│   └── nginx.conf.example      # Nginx WebSocket + Gzip 反向代理配置
+├── ecosystem.config.cjs        # PM2 单实例配置（低内存首选）
+├── Dockerfile                  # 完整源码多阶段构建 Dockerfile
+└── docker-compose.yml          # 标准源码构建 Compose
+```
+
+---
+
+## 🚀 本地开发与测试
+
+### 环境要求
+- Node.js >= 20（推荐 Node.js 22+）
+- npm >= 10
+
+### 常用命令
 
 ```bash
 # 1. 安装依赖
 npm install
 
-# 2. 运行单元测试与 Socket.IO 集成测试
+# 2. 构建共享包、前端与后端
+npm run build
+
+# 3. 运行单元测试与 Socket.IO 集成测试
 npm test
 
-# 3. 启动前后端开发服务器（后端 :3000，前端 :5173）
+# 4. 启动本地开发模式（后端 :3000，前端 Vite 热更新 :5173）
 npm run dev
 ```
 
----
-
-## 部署方案一：PM2 + Nginx（最省内存，强烈推荐 2C2G 服务器使用）
-
-> 相比 Docker，直接在宿主机运行 Node.js + PM2 可省去 Docker Daemon 约 100-150 MB 内存开销，整套应用常驻内存约 70–100 MB。
-
-1. **在服务器安装 Node.js 22+、PM2 和 Nginx**：
-   ```bash
-   npm install -g pm2
-   ```
-
-2. **上传代码并构建**：
-   ```bash
-   npm install --no-audit --no-fund
-   npm run build
-   ```
-
-3. **使用 PM2 启动服务**：
-   ```bash
-   pm2 start ecosystem.config.cjs
-   pm2 save
-   pm2 startup
-   ```
-
-4. **配置 Nginx 反向代理（含 WebSocket 与 Gzip）**：
-   - 参考 [`deploy/nginx.conf.example`](deploy/nginx.conf.example) 写入 `/etc/nginx/conf.d/holdem.conf`
-   - 执行 `nginx -t && systemctl reload nginx`
-   - 记得在阿里云安全组放行 `80` / `443` 端口（若使用 HTTPS，推荐配合 Certbot 免费配置证书）。
+打开 `http://localhost:5173` 创建房间后，可另开一个无痕窗口或手机浏览器访问邀请链接测试多人联机。
 
 ---
 
-## 部署方案二：Docker Compose（可选）
+## ☁️ 服务器部署指南
+
+### 环境变量
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `PORT` | `3000` | HTTP 与 WebSocket 监听端口 |
+| `HOST` | `0.0.0.0` | 监听地址（若配合本机 Nginx 反代可设为 `127.0.0.1`） |
+| `NODE_ENV` | `development` | 生产环境请设为 `production` |
+| `DATA_DIR` | `./data` | 房间战绩流水 JSON 文件存储目录 |
+
+健康检查接口：`GET /api/health`（返回房间数、运行时间与内存占用）。
+
+---
+
+### 方案一：Docker 部署（推荐宿主机已有 Docker 的低配服务器）
+
+若服务器内存较小（如 2C2G），建议**在本地执行 `npm run build`** 后，仅将 `package.json`、`*/package.json`、`*/dist` 与 `deploy/` 上传到服务器，使用 `deploy/Dockerfile.prod` 启动，避免在服务器上运行 Vite 打包：
+
+```bash
+# 在本地构建并打包部署文件
+npm run build
+tar -czf holdem-deploy.tar.gz \
+  package.json shared/package.json shared/dist \
+  server/package.json server/dist \
+  client/package.json client/dist \
+  deploy/Dockerfile.prod deploy/docker-compose.prod.yml
+
+# 在服务器解压并启动
+mkdir -p /opt/texas-holdem/data
+tar -xzf holdem-deploy.tar.gz -C /opt/texas-holdem
+cd /opt/texas-holdem
+docker compose -f deploy/docker-compose.prod.yml up -d --build
+```
+
+若服务器性能充足，也可直接完整源码构建：
 
 ```bash
 docker compose up -d --build
 ```
-然后同样配合 [`deploy/nginx.conf.example`](deploy/nginx.conf.example) 对 `127.0.0.1:3000` 进行反代。
+
+> **阿里云轻量应用服务器提示**：记得在控制台 **服务器详情 → 防火墙 → 添加规则** 中放行 TCP `3000` 端口（或通过下方的 Nginx 反代暴露 `80/443`）。
+
+---
+
+### 方案二：宿主机 Node.js + PM2 + Nginx（极致省内存）
+
+若宿主机未装 Docker，直接用 PM2 托管单进程 Node.js 可节省约 100–150 MB 容器守护进程开销：
+
+```bash
+npm install -g pm2
+npm install --no-audit --no-fund
+npm run build
+
+pm2 start ecosystem.config.cjs
+pm2 save
+pm2 startup
+```
+
+> ⚠️ **注意**：由于房间实时状态保存在单进程内存中，`ecosystem.config.cjs` 必须保持 `instances: 1`。
+
+#### Nginx 反向代理（含 WebSocket 与 Gzip）
+
+参考 [`deploy/nginx.conf.example`](deploy/nginx.conf.example) 将配置放入 `/etc/nginx/conf.d/holdem.conf` 并重载 Nginx：
+
+```bash
+nginx -t && systemctl reload nginx
+```
+
+---
+
+## 🔌 Socket.IO 通信事件一览
+
+- **客户端发送（带 Ack 回调）**：
+  - `room:create`：创建房间并入座，返回 `roomCode`、`playerId`、`sessionToken`
+  - `room:join`：凭房间号（及可选密码）加入牌桌
+  - `room:reconnect`：携带 `roomCode` + `sessionToken` 断线重连
+  - `room:leave`：主动离开房间
+  - `room:update_config`：房主在局间修改规则或密码
+  - `room:kick`：房主在局间移除离线/指定玩家
+  - `room:ledger`：获取本房间玩家盈亏榜与近期流水明细
+  - `game:start`：房主开始牌局 / 立即下一局
+  - `game:toggle_pause`：房主暂停或恢复自动开局
+  - `game:action`：执行玩家操作（`fold` / `check` / `call` / `bet` / `raise`）
+  - `game:rebuy`：玩家在允许条件下进行补码
+- **服务端推送**：
+  - `room:state`：按玩家视角脱敏后的牌桌全量状态
+  - `room:kicked` / `room:replaced`：被房主移出或在其他标签页重连通知
+
+---
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
