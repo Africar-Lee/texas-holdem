@@ -150,6 +150,22 @@ pm2 startup
 
 > ⚠️ **注意**：由于房间实时状态保存在单进程内存中，`ecosystem.config.cjs` 必须保持 `instances: 1`。
 
+---
+
+## 🔄 GitHub Actions 自动部署（Push 即同步）
+
+仓库已内置 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml)。每次向 `main` 分支推送代码后，GitHub Actions 会自动：
+1. 安装依赖并运行 `npm test` 与 `npm run build`（测试与前端打包全部在 GitHub Runner 完成，不消耗低配服务器资源）。
+2. 将构建产物打包并上传至服务器 `/opt/texas-holdem`。
+3. 自动执行 `docker compose -f deploy/docker-compose.prod.yml up -d --build` 重启容器并校验 `/api/health`。
+
+需在 GitHub 仓库 `Settings → Secrets and variables → Actions` 配置以下 3 个 Secret：
+- `DEPLOY_HOST`：服务器公网 IP
+- `DEPLOY_USER`：SSH 用户名（如 `root`）
+- `DEPLOY_SSH_KEY`：用于免密登录服务器的 SSH 私钥
+
+---
+
 #### Nginx 反向代理（含 WebSocket 与 Gzip）
 
 参考 [`deploy/nginx.conf.example`](deploy/nginx.conf.example) 将配置放入 `/etc/nginx/conf.d/holdem.conf` 并重载 Nginx：

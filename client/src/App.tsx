@@ -166,6 +166,7 @@ export function App() {
         <PokerTableView
           state={roomState}
           onStartGame={() => emitChecked("game:start")}
+          onRestartGame={() => emitChecked("game:restart")}
           onTogglePause={() => emitChecked("game:toggle_pause")}
           onAction={(type: ActionType, amount?: number) =>
             emitChecked("game:action", { type, amount })

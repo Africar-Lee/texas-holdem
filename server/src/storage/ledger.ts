@@ -92,6 +92,25 @@ export class RoomLedgerStore {
     });
   }
 
+  public resetRoom(roomCode: string, players: InternalPlayer[]): void {
+    const fresh: LedgerEntry[] = players.map((p, idx) => ({
+      id: `${Date.now()}-reset-${idx}`,
+      timestamp: Date.now(),
+      type: "buyin",
+      summary: `重开带入：${p.nickname} ${p.chips}`,
+      deltas: [
+        {
+          playerId: p.playerId,
+          nickname: p.nickname,
+          delta: p.chips,
+          chipsAfter: p.chips,
+        },
+      ],
+    }));
+    this.cache.set(roomCode, fresh);
+    this.scheduleFlush(roomCode, fresh);
+  }
+
   public buildView(
     roomCode: string,
     players: InternalPlayer[],

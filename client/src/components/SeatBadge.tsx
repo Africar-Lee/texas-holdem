@@ -13,6 +13,7 @@ interface SeatBadgeProps {
   isWinner: boolean;
   countdownProgress: number | null; // 0..1
   canKick: boolean;
+  fourColor: boolean;
   onKick?: (playerId: string) => void;
 }
 
@@ -27,11 +28,12 @@ export function SeatBadge({
   isWinner,
   countdownProgress,
   canKick,
+  fourColor,
   onKick,
 }: SeatBadgeProps) {
   if (!player) {
     return (
-      <div className="w-20 sm:w-28 rounded-xl border border-dashed border-emerald-300/20 bg-slate-950/35 px-2 py-2 text-center text-[11px] text-slate-500 backdrop-blur-xs">
+      <div className="w-24 sm:w-34 rounded-xl border border-dashed border-emerald-300/30 bg-slate-950/45 px-3 py-2.5 text-center text-xs sm:text-sm font-medium text-slate-400 backdrop-blur-xs">
         空位 {seatIndex + 1}
       </div>
     );
@@ -46,14 +48,15 @@ export function SeatBadge({
       }`}
     >
       {/* Hole cards */}
-      <div className="mb-1 flex items-center justify-center gap-1 min-h-[2.6rem] sm:min-h-[3.3rem]">
+      <div className="mb-1.5 flex items-center justify-center gap-1.5 min-h-[3.2rem] sm:min-h-[4.2rem]">
         {player.holeCards && player.holeCards.length > 0 ? (
           player.holeCards.map((c, idx) => (
             <PlayingCard
               key={`${player.playerId}-card-${idx}`}
               card={c}
-              size={isSelf ? "md" : "sm"}
+              size={isSelf ? "lg" : "sm"}
               highlight={isWinner}
+              fourColor={fourColor}
             />
           ))
         ) : player.hasCards ? (
@@ -66,44 +69,44 @@ export function SeatBadge({
 
       {/* Player nameplate */}
       <div
-        className={`relative w-26 sm:w-36 rounded-xl border px-2 py-1.5 shadow-lg backdrop-blur-md transition ${
+        className={`relative w-30 sm:w-44 rounded-2xl border-2 px-3 py-2 shadow-xl backdrop-blur-md transition ${
           isActive
             ? "border-amber-400 bg-slate-900/95 active-turn-glow"
             : isWinner
-              ? "border-emerald-400 bg-emerald-950/90 ring-2 ring-emerald-400/70"
+              ? "border-emerald-400 bg-emerald-950/90 ring-2 ring-emerald-400/75"
               : isSelf
-                ? "border-sky-400/60 bg-slate-900/90"
-                : "border-slate-700/80 bg-slate-900/85"
+                ? "border-sky-400/70 bg-slate-900/92"
+                : "border-slate-700/90 bg-slate-900/90"
         }`}
       >
-        <div className="flex items-center justify-between gap-1">
+        <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1 min-w-0">
             {player.isHost && (
-              <Crown className="h-3 w-3 shrink-0 text-amber-400" />
+              <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" />
             )}
-            <span className="truncate text-[11px] sm:text-xs font-semibold text-white">
+            <span className="truncate text-xs sm:text-sm font-bold text-white">
               {player.nickname}
             </span>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {!player.connected && (
               <span title="已断线，等待重连">
-                <WifiOff className="h-3 w-3 text-rose-400" />
+                <WifiOff className="h-3.5 w-3.5 text-rose-400" />
               </span>
             )}
             {isDealer && (
-              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-400 text-[10px] font-extrabold text-slate-950">
+              <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-[11px] font-black text-slate-950 shadow">
                 D
               </span>
             )}
             {isSB && (
-              <span className="rounded bg-sky-500/25 px-1 text-[9px] font-bold text-sky-300">
+              <span className="rounded bg-sky-500/30 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
                 SB
               </span>
             )}
             {isBB && (
-              <span className="rounded bg-purple-500/25 px-1 text-[9px] font-bold text-purple-300">
+              <span className="rounded bg-purple-500/30 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">
                 BB
               </span>
             )}
@@ -114,22 +117,22 @@ export function SeatBadge({
                 onClick={() => onKick(player.playerId)}
                 className="ml-0.5 rounded p-0.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
               >
-                <UserX className="h-3 w-3" />
+                <UserX className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
         </div>
 
-        <div className="mt-0.5 flex items-center justify-between text-[11px] sm:text-xs">
-          <span className="font-mono font-bold text-amber-300">
+        <div className="mt-1 flex items-center justify-between gap-1 text-xs sm:text-sm">
+          <span className="font-mono text-sm sm:text-base font-extrabold text-amber-300">
             {player.chips}
           </span>
           {player.handName ? (
-            <span className="truncate text-[10px] font-semibold text-emerald-300">
+            <span className="truncate text-[11px] sm:text-xs font-bold text-emerald-300">
               {player.handName}
             </span>
           ) : player.lastAction ? (
-            <span className="truncate text-[10px] text-slate-300">
+            <span className="truncate text-[11px] sm:text-xs font-medium text-slate-200">
               {player.lastAction}
             </span>
           ) : null}
@@ -137,7 +140,7 @@ export function SeatBadge({
 
         {/* Turn countdown progress bar */}
         {isActive && countdownProgress !== null && (
-          <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-700">
+          <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-700">
             <div
               className={`h-full transition-all duration-200 ${
                 countdownProgress < 0.25 ? "bg-rose-500" : "bg-amber-400"
@@ -150,7 +153,7 @@ export function SeatBadge({
 
       {/* Current street bet pill */}
       {player.currentBet > 0 && (
-        <div className="mt-1 rounded-full border border-amber-400/50 bg-slate-950/85 px-2 py-0.5 text-[10px] sm:text-xs font-mono font-semibold text-amber-300 shadow">
+        <div className="mt-1.5 rounded-full border border-amber-400/60 bg-slate-950/90 px-3 py-0.5 text-xs sm:text-sm font-mono font-bold text-amber-300 shadow-md">
           下注 {player.currentBet}
         </div>
       )}

@@ -243,6 +243,27 @@ export class RoomManager {
       }
     });
 
+    socket.on("game:restart", (_payload: unknown, cb?: (res: BasicAck) => void) => {
+      try {
+        const { ctx, player } = this.requireSocketContext(socket);
+        if (!player.isHost) {
+          throw new Error("只有房主可以一键重开");
+        }
+        this.clearRoomTimers(ctx);
+        ctx.table.resetGame(true);
+        this.ledger.resetRoom(
+          ctx.table.roomCode,
+          ctx.table.getOrderedPlayers(),
+        );
+        ctx.lastActivityAt = Date.now();
+        this.syncTimersAfterStateChange(ctx);
+        this.broadcastRoom(ctx);
+        cb?.({ ok: true });
+      } catch (err) {
+        cb?.({ ok: false, error: toErrorMsg(err) });
+      }
+    });
+
     socket.on("game:toggle_pause", (_payload: unknown, cb?: (res: BasicAck) => void) => {
       try {
         const { ctx, player } = this.requireSocketContext(socket);

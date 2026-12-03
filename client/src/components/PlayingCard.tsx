@@ -1,10 +1,23 @@
 import type { Card } from "@holdem/shared";
 
-const SUIT_META: Record<string, { symbol: string; colorClass: string }> = {
-  s: { symbol: "♠", colorClass: "text-slate-900" },
-  h: { symbol: "♥", colorClass: "text-rose-600" },
-  d: { symbol: "♦", colorClass: "text-rose-600" },
-  c: { symbol: "♣", colorClass: "text-slate-900" },
+const SUIT_META_FOUR_COLOR: Record<
+  string,
+  { symbol: string; colorClass: string; bgTint: string }
+> = {
+  s: { symbol: "♠", colorClass: "text-slate-950", bgTint: "bg-white" },
+  h: { symbol: "♥", colorClass: "text-red-600", bgTint: "bg-red-50/40" },
+  d: { symbol: "♦", colorClass: "text-blue-600", bgTint: "bg-blue-50/45" },
+  c: { symbol: "♣", colorClass: "text-emerald-700", bgTint: "bg-emerald-50/40" },
+};
+
+const SUIT_META_CLASSIC: Record<
+  string,
+  { symbol: string; colorClass: string; bgTint: string }
+> = {
+  s: { symbol: "♠", colorClass: "text-slate-950", bgTint: "bg-white" },
+  h: { symbol: "♥", colorClass: "text-red-600", bgTint: "bg-white" },
+  d: { symbol: "♦", colorClass: "text-red-600", bgTint: "bg-white" },
+  c: { symbol: "♣", colorClass: "text-slate-950", bgTint: "bg-white" },
 };
 
 interface PlayingCardProps {
@@ -12,13 +25,14 @@ interface PlayingCardProps {
   faceDown?: boolean;
   size?: "xs" | "sm" | "md" | "lg";
   highlight?: boolean;
+  fourColor?: boolean;
 }
 
 const SIZE_CLASSES: Record<NonNullable<PlayingCardProps["size"]>, string> = {
-  xs: "w-7 h-10 text-[11px] rounded",
-  sm: "w-9 h-13 text-xs rounded-md",
-  md: "w-12 h-17 sm:w-14 sm:h-20 text-sm sm:text-base rounded-lg",
-  lg: "w-14 h-20 sm:w-16 sm:h-23 text-base sm:text-lg rounded-lg",
+  xs: "w-9 h-13 sm:w-11 sm:h-15 text-xs rounded-md",
+  sm: "w-12 h-17 sm:w-14 sm:h-20 text-sm sm:text-base rounded-lg",
+  md: "w-15 h-22 sm:w-20 sm:h-28 text-lg sm:text-2xl rounded-xl",
+  lg: "w-18 h-26 sm:w-22 sm:h-31 text-xl sm:text-2xl rounded-xl",
 };
 
 export function PlayingCard({
@@ -26,40 +40,42 @@ export function PlayingCard({
   faceDown = false,
   size = "md",
   highlight = false,
+  fourColor = true,
 }: PlayingCardProps) {
   const sizeCls = SIZE_CLASSES[size];
 
   if (faceDown || !card) {
     return (
       <div
-        className={`${sizeCls} relative select-none border border-indigo-300/40 bg-gradient-to-br from-indigo-700 via-blue-900 to-slate-900 shadow-md flex items-center justify-center overflow-hidden animate-deal`}
+        className={`${sizeCls} relative select-none border-2 border-indigo-300/60 bg-gradient-to-br from-indigo-700 via-blue-900 to-slate-950 shadow-lg flex items-center justify-center overflow-hidden animate-deal`}
       >
-        <div className="w-[76%] h-[78%] rounded-sm border border-indigo-300/35 bg-[radial-gradient(#818cf8_1px,transparent_1px)] [background-size:5px_5px] opacity-80" />
+        <div className="w-[78%] h-[80%] rounded border border-amber-300/40 bg-[radial-gradient(#a5b4fc_1.2px,transparent_1.2px)] [background-size:6px_6px] opacity-90" />
       </div>
     );
   }
 
   const rank = card[0] === "T" ? "10" : card[0];
   const suit = card[1];
-  const meta = SUIT_META[suit] ?? SUIT_META.s;
+  const palette = fourColor ? SUIT_META_FOUR_COLOR : SUIT_META_CLASSIC;
+  const meta = palette[suit] ?? palette.s;
 
   return (
     <div
-      className={`${sizeCls} relative select-none bg-white border ${
+      className={`${sizeCls} ${meta.bgTint} relative select-none border-2 ${
         highlight
-          ? "border-amber-400 ring-2 ring-amber-400/80 -translate-y-1"
+          ? "border-amber-400 ring-3 ring-amber-400/80 -translate-y-1.5"
           : "border-slate-300"
-      } shadow-md flex flex-col justify-between p-1 font-bold leading-none animate-deal ${meta.colorClass}`}
+      } shadow-xl flex flex-col justify-between p-1.5 font-black leading-none animate-deal ${meta.colorClass}`}
     >
-      <div className="flex flex-col items-start leading-none">
+      <div className="flex items-center gap-0.5 leading-none">
         <span className="tracking-tighter">{rank}</span>
-        <span className="text-[0.78em]">{meta.symbol}</span>
+        <span className="text-[0.82em]">{meta.symbol}</span>
       </div>
-      <div className="self-center text-[1.35em] leading-none opacity-90">
+      <div className="self-center text-[1.65em] leading-none drop-shadow-xs">
         {meta.symbol}
       </div>
-      <div className="flex flex-col items-end leading-none rotate-180">
-        <span className="tracking-tighter">{rank}</span>
+      <div className="flex items-center justify-end gap-0.5 leading-none rotate-180 opacity-85">
+        <span className="tracking-tighter text-[0.78em]">{rank}</span>
       </div>
     </div>
   );

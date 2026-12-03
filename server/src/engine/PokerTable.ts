@@ -262,6 +262,55 @@ export class PokerTable {
     return addAmount;
   }
 
+  /**
+   * Resets the entire table session: restores all seated players to startingChips,
+   * resets handNumber/blindLevel/dealer/pots, and optionally starts hand #1 immediately.
+   */
+  public resetGame(autoStart = true): void {
+    this.phase = "lobby";
+    this.street = "waiting";
+    this.handNumber = 0;
+    this.blindLevel = 1;
+    this.currentSmallBlind = this.config.smallBlind;
+    this.currentBigBlind = this.config.bigBlind;
+    this.dealerSeat = null;
+    this.sbSeat = null;
+    this.bbSeat = null;
+    this.activeSeat = null;
+    this.turnDeadline = null;
+    this.communityCards = [];
+    this.pots = [];
+    this.showdownResults = undefined;
+    this.currentHighestBet = 0;
+    this.lastFullRaiseIncrement = this.currentBigBlind;
+    this.streetRaiseVersion = 1;
+    this.deck = [];
+
+    for (const p of this.playersBySeat.values()) {
+      p.chips = this.config.startingChips;
+      p.totalBuyIn = this.config.startingChips;
+      p.chipsAtHandStart = this.config.startingChips;
+      p.currentBet = 0;
+      p.totalBetInHand = 0;
+      p.holeCards = [];
+      p.lastAction = undefined;
+      p.handName = undefined;
+      p.lastActedRaiseVersion = 0;
+      p.handsPlayed = 0;
+      p.handsWon = 0;
+      p.status = "sitting";
+    }
+
+    this.addLog(
+      `房主一键重开牌局，全员筹码重置为 ${this.config.startingChips}`,
+      "system",
+    );
+
+    if (autoStart && this.getEligibleCount() >= 2) {
+      this.startHand();
+    }
+  }
+
   public updateConfig(partial: Partial<RoomConfig>): void {
     if (this.street !== "waiting" && this.street !== "showdown") {
       throw new Error("牌局进行中无法修改设置，请在本局结束后修改");

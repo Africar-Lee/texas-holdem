@@ -377,5 +377,14 @@ describe("PokerTable Core Engine", () => {
     // Rebuy works after hand ends
     table.rebuy("p1", 200);
     expect(table.getPlayer("p1")!.totalBuyIn).toBe(300);
+
+    // One-click resetGame restores chips, blinds, and handNumber
+    table.resetGame(true);
+    expect(table.handNumber).toBe(1);
+    expect(table.blindLevel).toBe(1);
+    expect(table.currentSmallBlind).toBe(5);
+    expect(table.currentBigBlind).toBe(10);
+    expect(table.getPlayer("p1")!.totalBuyIn).toBe(100);
+    expect(table.getPlayer("p2")!.totalBuyIn).toBe(100);
   });
 });
