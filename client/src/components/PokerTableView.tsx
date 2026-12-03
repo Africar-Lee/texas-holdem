@@ -18,6 +18,7 @@ import {
   Pause,
   Play,
   Plus,
+  Minus,
   RotateCcw,
   ScrollText,
   Settings,
@@ -36,6 +37,7 @@ import type {
   RoomStateView,
 } from "@holdem/shared";
 import { PlayingCard } from "./PlayingCard";
+import { chipUnitFor, raiseGrid } from "./betSizing";
 import { SeatBadge, type SeatMotion } from "./SeatBadge";
 import { Enter } from "./fx/Enter";
 import { RollingNumber } from "./fx/RollingNumber";
@@ -580,10 +582,26 @@ export function PokerTableView({
     }
   };
 
+  // Bet amounts move in the smallest chip in play (5 at 5/10, 25 at 25/50...), like at a live
+  // table; the minimum raise and all-in stay exact.
+  const chipUnit = chipUnitFor(state.currentSmallBlind);
+  const grid = raiseGrid(avail?.minBetOrRaiseTo ?? 0, avail?.maxBetOrRaiseTo ?? 0, chipUnit);
+  /** What the bet button sends: a typed amount is used as is, within the legal range. */
+  const raiseTo = avail
+    ? Math.max(avail.minBetOrRaiseTo, Math.min(avail.maxBetOrRaiseTo, raiseAmount))
+    : raiseAmount;
+  const stepRaise = (dir: 1 | -1) => {
+    let i = grid.indexOf(raiseTo);
+    if (dir > 0 && grid.at(i) <= raiseTo) i += 1;
+    if (dir < 0 && grid.at(i) >= raiseTo) i -= 1;
+    setRaiseAmount(grid.at(Math.max(0, Math.min(grid.last, i))));
+    setPresetPick(null);
+  };
+
   /**
    * Bet/raise-to amount for a quick size. Pot fraction: that fraction of the pot after calling,
-   * on top of the call. "N倍": N times the current bet. Clamped to the legal range, so a small
-   * size shows (and uses) the minimum raise.
+   * on top of the call. "N倍": N times the current bet. Rounded to the chip unit and kept in the
+   * legal range, so a small size shows (and uses) the minimum raise.
    */
   const presetAmount = (preset: BetPreset): number => {
     if (!avail) return 0;
@@ -600,7 +618,7 @@ export function PokerTableView({
           ? Math.round(effectivePot * preset.fraction)
           : state.currentHighestBet + Math.round(effectivePot * preset.fraction);
     }
-    return Math.max(avail.minBetOrRaiseTo, Math.min(avail.maxBetOrRaiseTo, target));
+    return grid.snap(target);
   };
   // Multiples only make sense against a bet (always true preflop: the big blind).
   const presets = BET_PRESETS.filter(
@@ -1305,7 +1323,7 @@ export function PokerTableView({
                     const amount = presetAmount(preset);
                     const isAllIn = preset.kind === "allin";
                     const isTimes = preset.kind === "times";
-                    const selected = presetPick === preset.label && amount === raiseAmount;
+                    const selected = presetPick === preset.label && amount === raiseTo;
                     return (
                       <button
                         key={preset.label}
@@ -1344,31 +1362,59 @@ export function PokerTableView({
                   })}
                 </div>
 
-                <div className="flex flex-1 min-w-[190px] items-center gap-2.5">
+                <div className="flex flex-1 min-w-[190px] items-center gap-2 sm:gap-2.5">
+                  {/* Slider stops: minimum raise, each chip unit, all-in */}
                   <input
                     type="range"
-                    min={avail.minBetOrRaiseTo}
-                    max={avail.maxBetOrRaiseTo}
+                    min={0}
+                    max={grid.last}
                     step={1}
-                    value={raiseAmount}
+                    value={grid.indexOf(raiseTo)}
                     onChange={(e) => {
-                      setRaiseAmount(Number(e.target.value));
+                      setRaiseAmount(grid.at(Number(e.target.value)));
                       setPresetPick(null);
                     }}
-                    className="h-2.5 flex-1 cursor-pointer accent-amber-400"
+                    aria-label="下注金额"
+                    aria-valuetext={String(raiseTo)}
+                    className="h-2.5 min-w-0 flex-1 cursor-pointer accent-amber-400"
                   />
-                  <input
-                    type="number"
-                    min={avail.minBetOrRaiseTo}
-                    max={avail.maxBetOrRaiseTo}
-                    value={raiseAmount}
-                    onChange={(e) => {
-                      const v = Math.floor(Number(e.target.value));
-                      setRaiseAmount(Number.isNaN(v) ? avail.minBetOrRaiseTo : v);
-                      setPresetPick(null);
-                    }}
-                    className="w-24 rounded-xl border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-center font-mono text-sm font-bold text-amber-300"
-                  />
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepRaise(-1)}
+                      disabled={raiseTo <= avail.minBetOrRaiseTo}
+                      aria-label={`减少 ${chipUnit}`}
+                      title={`减少 ${chipUnit}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={avail.minBetOrRaiseTo}
+                      max={avail.maxBetOrRaiseTo}
+                      value={raiseAmount}
+                      onChange={(e) => {
+                        const v = Math.floor(Number(e.target.value));
+                        setRaiseAmount(Number.isNaN(v) ? avail.minBetOrRaiseTo : v);
+                        setPresetPick(null);
+                      }}
+                      onBlur={() => setRaiseAmount(raiseTo)}
+                      aria-label="下注金额（可直接输入）"
+                      className="w-20 sm:w-24 rounded-xl border border-slate-700 bg-slate-800 px-2 py-1.5 text-center font-mono text-sm font-bold text-amber-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => stepRaise(1)}
+                      disabled={raiseTo >= avail.maxBetOrRaiseTo}
+                      aria-label={`增加 ${chipUnit}`}
+                      title={`增加 ${chipUnit}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1413,23 +1459,17 @@ export function PokerTableView({
                   type="button"
                   disabled={actionsLocked}
                   onClick={() =>
-                    handleActionClick(
-                      avail.canBet ? "bet" : "raise",
-                      Math.max(
-                        avail.minBetOrRaiseTo,
-                        Math.min(avail.maxBetOrRaiseTo, raiseAmount),
-                      ),
-                    )
+                    handleActionClick(avail.canBet ? "bet" : "raise", raiseTo)
                   }
                   className={`rounded-2xl bg-amber-500 py-3 sm:py-3.5 text-sm sm:text-base font-extrabold text-slate-950 hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50${pendingRing("bet", "raise")}`}
                 >
                   {pending && (pending.type === "bet" || pending.type === "raise")
                     ? `${pending.label}…`
-                    : raiseAmount >= avail.maxBetOrRaiseTo
+                    : raiseTo >= avail.maxBetOrRaiseTo
                       ? `All-in ${avail.maxBetOrRaiseTo}`
                       : avail.canBet
-                        ? `下注 ${raiseAmount}`
-                        : `加注至 ${raiseAmount}`}
+                        ? `下注 ${raiseTo}`
+                        : `加注至 ${raiseTo}`}
                 </button>
               ) : (
                 <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/60 text-sm text-slate-500">
