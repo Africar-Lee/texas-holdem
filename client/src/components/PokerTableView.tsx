@@ -138,6 +138,16 @@ const STREET_LABELS: Record<RoomStateView["street"], string> = {
 
 const DECK_COLOR_KEY = "holdem_four_color_v1";
 
+/** Quick bet sizes as a fraction of the pot after calling (standard "pot-sized raise" maths). */
+const BET_PRESETS: Array<{ label: string; fraction: number | "allin" }> = [
+  { label: "1/4池", fraction: 0.25 },
+  { label: "1/3池", fraction: 1 / 3 },
+  { label: "1/2池", fraction: 0.5 },
+  { label: "3/4池", fraction: 0.75 },
+  { label: "满池", fraction: 1 },
+  { label: "All-in", fraction: "allin" },
+];
+
 const PRE_ACTION_LABELS: Record<PreAction["kind"], string> = {
   check_fold: "过牌/弃牌",
   check: "过牌",
@@ -337,12 +347,14 @@ export function PokerTableView({
     }
   };
 
-  const handlePresetBet = (fraction: number | "allin") => {
-    if (!avail) return;
-    if (fraction === "allin") {
-      setRaiseAmount(avail.maxBetOrRaiseTo);
-      return;
-    }
+  /**
+   * Bet/raise-to amount for a pot fraction: the bet is that fraction of the pot after calling,
+   * on top of the call. Clamped to the legal range, so a small fraction of a small pot shows
+   * (and uses) the minimum raise.
+   */
+  const presetAmount = (fraction: number | "allin"): number => {
+    if (!avail) return 0;
+    if (fraction === "allin") return avail.maxBetOrRaiseTo;
     const myCurrent = me?.currentBet ?? 0;
     const toCall = Math.max(0, state.currentHighestBet - myCurrent);
     const effectivePot = Math.max(state.totalPot, state.currentBigBlind) + toCall;
@@ -350,11 +362,7 @@ export function PokerTableView({
       state.currentHighestBet === 0
         ? Math.round(effectivePot * fraction)
         : state.currentHighestBet + Math.round(effectivePot * fraction);
-    const clamped = Math.max(
-      avail.minBetOrRaiseTo,
-      Math.min(avail.maxBetOrRaiseTo, target),
-    );
-    setRaiseAmount(clamped);
+    return Math.max(avail.minBetOrRaiseTo, Math.min(avail.maxBetOrRaiseTo, target));
   };
 
   const describeAction = (type: ActionType, amount?: number): string => {
@@ -877,35 +885,36 @@ export function PokerTableView({
                   actionsLocked ? "pointer-events-none opacity-50" : ""
                 }`}
               >
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handlePresetBet(0.5)}
-                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    1/2 池
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePresetBet(0.75)}
-                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    3/4 池
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePresetBet(1)}
-                    className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    满池
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePresetBet("allin")}
-                    className="rounded-xl bg-rose-600/25 border border-rose-500/45 px-3 py-1.5 text-xs sm:text-sm font-bold text-rose-200 hover:bg-rose-600/40"
-                  >
-                    All-in
-                  </button>
+                <div className="grid w-full grid-cols-6 gap-1.5 sm:flex sm:w-auto sm:gap-2">
+                  {BET_PRESETS.map((preset) => {
+                    const amount = presetAmount(preset.fraction);
+                    const isAllIn = preset.fraction === "allin";
+                    const selected = amount === raiseAmount;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setRaiseAmount(amount)}
+                        title={`${avail.canBet ? "下注" : "加注至"} ${amount}`}
+                        className={`flex min-w-0 flex-col items-center rounded-xl border px-1 py-1 leading-tight transition sm:min-w-[3.6rem] sm:px-2.5 ${
+                          selected
+                            ? "border-amber-400 bg-amber-500/20 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.35)]"
+                            : isAllIn
+                              ? "border-rose-500/45 bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
+                              : "border-transparent bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        <span className="text-[11px] font-bold sm:text-sm">{preset.label}</span>
+                        <span
+                          className={`font-mono text-[10px] sm:text-xs ${
+                            selected ? "text-amber-300" : "text-slate-400"
+                          }`}
+                        >
+                          {amount}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 <div className="flex flex-1 min-w-[190px] items-center gap-2.5">
