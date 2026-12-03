@@ -208,6 +208,12 @@ export function PokerTableView({
     if (pending && pending.turnSeq !== state.turnSeq) setPending(null);
   }, [state.turnSeq, pending]);
 
+  // If the link drops with a request in flight we can't know whether it landed. Unlock right
+  // away; a repeated click is safe because the server rejects a stale turnSeq.
+  useEffect(() => {
+    if (!socketConnected) setPending(null);
+  }, [socketConnected]);
+
   // Sync default raise amount when available actions change
   useEffect(() => {
     if (avail && (avail.canBet || avail.canRaise)) {

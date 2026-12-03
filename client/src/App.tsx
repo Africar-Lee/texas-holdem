@@ -70,9 +70,9 @@ export function App() {
             return;
           }
           if (!res?.ok) {
+            // Session no longer valid (room closed, kicked, left): back to the lobby quietly.
             clearSession();
             setRoomState(null);
-            if (res?.error) setError(res.error);
           }
         },
       );
