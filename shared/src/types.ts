@@ -66,6 +66,50 @@ export interface ReconnectPayload {
 export interface PlayerActionPayload {
   type: ActionType;
   amount?: number; // total street bet target for bet/raise
+  /**
+   * The `turnSeq` of the state the client was looking at when it chose this action.
+   * The server rejects the action with code "STALE" if the table has moved on since,
+   * so a late or duplicated click can never land on a later decision.
+   */
+  turnSeq?: number;
+}
+
+/**
+ * Pre-selected actions ("预选操作") the server executes the moment the turn reaches you,
+ * saving a full network round trip on every turn.
+ * - check_fold: check if possible, otherwise fold
+ * - check: check only; cancelled if someone bets
+ * - call: call exactly `amount`; cancelled if the amount to call changes
+ * - call_any: call any amount (or check if nothing to call)
+ */
+export type PreActionKind = "check_fold" | "check" | "call" | "call_any";
+
+export interface PreAction {
+  kind: PreActionKind;
+  amount?: number;
+}
+
+export interface PreActionPayload {
+  /** null clears the pre-action */
+  preAction: PreAction | null;
+}
+
+export interface StartGamePayload {
+  /**
+   * The hand number the client saw when the host clicked start. If the server has already
+   * started a later hand (e.g. the auto-next-hand timer won the race) the request is a no-op.
+   */
+  afterHand?: number;
+}
+
+export interface TogglePausePayload {
+  /** Desired paused state. Idempotent, unlike a blind toggle. */
+  paused?: boolean;
+}
+
+export interface PingAck {
+  /** Server wall-clock time (ms) when the ping was handled; used for clock-offset estimation. */
+  t: number;
 }
 
 export interface RebuyPayload {
@@ -104,6 +148,8 @@ export interface PublicPlayerView {
   lastAction?: string;
   handName?: string;
   totalBuyIn: number;
+  /** Left the room during a hand; seat is freed when the hand ends. */
+  leaving?: boolean;
 }
 
 export interface PotView {
@@ -140,7 +186,10 @@ export interface RoomStateView {
   sbSeat: number | null;
   bbSeat: number | null;
   activeSeat: number | null;
+  /** Server wall-clock deadline (ms). Compare against the synced server clock, not Date.now(). */
   turnDeadline: number | null;
+  /** Increments every time the decision point changes (any action, new street, new hand). */
+  turnSeq: number;
   communityCards: Card[];
   pots: PotView[];
   totalPot: number;
@@ -151,6 +200,8 @@ export interface RoomStateView {
   logs: ActionLogEntry[];
   myPlayerId: string;
   availableActions?: AvailableActions;
+  /** The viewer's own pending pre-action, as the server holds it. */
+  myPreAction?: PreAction;
 }
 
 export interface LedgerDelta {
@@ -193,7 +244,14 @@ export interface AuthSessionAck {
   sessionToken?: string;
 }
 
+export type AckCode =
+  /** The request was based on an outdated view of the table; the client should just wait for the next state. */
+  | "STALE"
+  /** The request was already satisfied (e.g. hand already started); nothing to do. */
+  | "NOOP";
+
 export interface BasicAck {
   ok: boolean;
   error?: string;
+  code?: AckCode;
 }

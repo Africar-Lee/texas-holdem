@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ActionType,
   AuthSessionAck,
   BasicAck,
   CreateRoomPayload,
   JoinRoomPayload,
+  PreAction,
   RoomConfig,
   RoomLedgerView,
   RoomStateView,
@@ -15,16 +16,22 @@ import {
   saveSession,
   socket,
 } from "./socket";
+import { startNetMonitor, useNetStatus } from "./net";
 import { Lobby } from "./components/Lobby";
 import { PokerTableView } from "./components/PokerTableView";
+
+const REQUEST_TIMEOUT_MS = 10000;
 
 export function App() {
   const [roomState, setRoomState] = useState<RoomStateView | null>(null);
   const [connecting, setConnecting] = useState(false);
-  const [socketConnected, setSocketConnected] = useState(socket.connected);
-  const [rttMs, setRttMs] = useState<number | null>(null);
+  const net = useNetStatus();
   const [error, setError] = useState<string | undefined>();
   const [toast, setToast] = useState<string | undefined>();
+  /** This tab was replaced by another tab/device: don't silently steal the seat back. */
+  const [replaced, setReplaced] = useState(false);
+  const replacedRef = useRef(false);
+  replacedRef.current = replaced;
 
   const queryRoomCode = new URLSearchParams(window.location.search)
     .get("room")
@@ -38,44 +45,43 @@ export function App() {
     }, 3000);
   }, []);
 
-  // Attempt seamless reconnect on socket connect/reconnect with transient-error protection
+  const retryTimerRef = useRef<number | undefined>(undefined);
+
+  /**
+   * Re-attach this connection to our seat. Called on every (re)connect, including after
+   * Socket.IO connection-state recovery: the server also rebinds recovered sockets itself,
+   * and this request is idempotent, so doing both is a cheap safety net.
+   */
+  const attemptReconnect = useCallback(() => {
+    window.clearTimeout(retryTimerRef.current);
+    const s = loadSavedSession();
+    if (!s || replacedRef.current) return;
+    socket
+      .timeout(12000)
+      .emit(
+        "room:reconnect",
+        { roomCode: s.roomCode, sessionToken: s.sessionToken },
+        (err: unknown, res: AuthSessionAck) => {
+          if (err) {
+            // Network timeout or transient glitch — retry without wiping session
+            if (socket.connected) {
+              retryTimerRef.current = window.setTimeout(attemptReconnect, 1500);
+            }
+            return;
+          }
+          if (!res?.ok) {
+            // Session no longer valid (room closed, kicked, left): back to the lobby quietly.
+            clearSession();
+            setRoomState(null);
+          }
+        },
+      );
+  }, []);
+
   useEffect(() => {
-    let retryTimer: number | undefined;
+    startNetMonitor();
 
-    const attemptReconnect = () => {
-      const s = loadSavedSession();
-      if (!s) return;
-      socket
-        .timeout(12000)
-        .emit(
-          "room:reconnect",
-          { roomCode: s.roomCode, sessionToken: s.sessionToken },
-          (err: unknown, res: AuthSessionAck) => {
-            if (err) {
-              // Network timeout or transient glitch — retry without wiping session
-              if (socket.connected) {
-                retryTimer = window.setTimeout(attemptReconnect, 1500);
-              }
-              return;
-            }
-            if (!res?.ok) {
-              clearSession();
-              setRoomState(null);
-            }
-          },
-        );
-    };
-
-    const onConnect = () => {
-      setSocketConnected(true);
-      if (!socket.recovered) {
-        attemptReconnect();
-      }
-    };
-
-    const onDisconnect = () => {
-      setSocketConnected(false);
-    };
+    const onConnect = () => attemptReconnect();
 
     const onState = (next: RoomStateView) => {
       setRoomState(next);
@@ -89,12 +95,12 @@ export function App() {
     };
 
     const onReplaced = (payload: { reason?: string }) => {
+      setReplaced(true);
       setRoomState(null);
       setError(payload?.reason ?? "你在其他页面重新连接了房间");
     };
 
     socket.on("connect", onConnect);
-    socket.on("disconnect", onDisconnect);
     socket.on("room:state", onState);
     socket.on("room:kicked", onKicked);
     socket.on("room:replaced", onReplaced);
@@ -104,56 +110,48 @@ export function App() {
     }
 
     return () => {
-      if (retryTimer) window.clearTimeout(retryTimer);
+      window.clearTimeout(retryTimerRef.current);
       socket.off("connect", onConnect);
-      socket.off("disconnect", onDisconnect);
       socket.off("room:state", onState);
       socket.off("room:kicked", onKicked);
       socket.off("room:replaced", onReplaced);
     };
-  }, []);
+  }, [attemptReconnect]);
 
-  // Measure RTT latency periodically when inside a room
-  useEffect(() => {
-    if (!roomState || !socketConnected) return;
+  const handleResumeHere = () => {
+    setReplaced(false);
+    replacedRef.current = false;
+    setError(undefined);
+    attemptReconnect();
+  };
 
-    const measurePing = () => {
-      if (!socket.connected) return;
-      const start = performance.now();
-      socket.timeout(8000).emit("net:ping", (err: unknown) => {
-        if (!err) {
-          setRttMs(Math.round(performance.now() - start));
-        }
+  const handleAuthAck =
+    (nickname: string, fallbackError: string) =>
+    (err: unknown, res: AuthSessionAck) => {
+      setConnecting(false);
+      if (err) {
+        setError("连接服务器超时，请检查网络后重试");
+        return;
+      }
+      if (!res?.ok || !res.roomCode || !res.sessionToken) {
+        setError(res?.error ?? fallbackError);
+        return;
+      }
+      setReplaced(false);
+      saveSession({
+        roomCode: res.roomCode,
+        sessionToken: res.sessionToken,
+        nickname,
       });
+      window.history.replaceState(null, "", `?room=${res.roomCode}`);
     };
-
-    measurePing();
-    const id = window.setInterval(measurePing, 8000);
-    return () => window.clearInterval(id);
-  }, [Boolean(roomState), socketConnected]);
 
   const handleCreate = (payload: CreateRoomPayload) => {
     setConnecting(true);
     setError(undefined);
     socket
       .timeout(15000)
-      .emit("room:create", payload, (err: unknown, res: AuthSessionAck) => {
-        setConnecting(false);
-        if (err) {
-          setError("连接服务器超时，请检查网络后重试");
-          return;
-        }
-        if (!res?.ok || !res.roomCode || !res.sessionToken) {
-          setError(res?.error ?? "创建房间失败");
-          return;
-        }
-        saveSession({
-          roomCode: res.roomCode,
-          sessionToken: res.sessionToken,
-          nickname: payload.nickname,
-        });
-        window.history.replaceState(null, "", `?room=${res.roomCode}`);
-      });
+      .emit("room:create", payload, handleAuthAck(payload.nickname, "创建房间失败"));
   };
 
   const handleJoin = (payload: JoinRoomPayload) => {
@@ -161,70 +159,73 @@ export function App() {
     setError(undefined);
     socket
       .timeout(15000)
-      .emit("room:join", payload, (err: unknown, res: AuthSessionAck) => {
-        setConnecting(false);
-        if (err) {
-          setError("连接服务器超时，请检查网络后重试");
-          return;
-        }
-        if (!res?.ok || !res.roomCode || !res.sessionToken) {
-          setError(res?.error ?? "加入房间失败");
-          return;
-        }
-        saveSession({
-          roomCode: res.roomCode,
-          sessionToken: res.sessionToken,
-          nickname: payload.nickname,
-        });
-        window.history.replaceState(null, "", `?room=${res.roomCode}`);
-      });
+      .emit("room:join", payload, handleAuthAck(payload.nickname, "加入房间失败"));
   };
 
-  const emitChecked = (event: string, payload?: unknown) => {
-    if (!socket.connected) {
-      showToast("当前网络断开，正在自动重连...");
-      return;
-    }
-    socket.timeout(10000).emit(event, payload, (err: unknown, res: BasicAck) => {
-      if (err) {
-        showToast("网络延迟较高，请求响应超时，请稍候");
+  /**
+   * Sends a request and resolves with the server's ack (or null on disconnect/timeout).
+   * "STALE" rejections are expected on a slow link (the table moved on before our click
+   * arrived) and are not shown as errors: the next room:state brings the client up to date.
+   */
+  const emitChecked = (event: string, payload?: unknown): Promise<BasicAck | null> =>
+    new Promise((resolve) => {
+      if (!socket.connected) {
+        showToast("网络已断开，正在自动重连...");
+        resolve(null);
         return;
       }
-      if (!res?.ok && res?.error) {
-        showToast(res.error);
-      }
+      socket
+        .timeout(REQUEST_TIMEOUT_MS)
+        .emit(event, payload ?? {}, (err: unknown, res: BasicAck) => {
+          if (err) {
+            showToast("网络延迟较高，请求响应超时，请稍候");
+            resolve(null);
+            return;
+          }
+          if (!res?.ok && res?.error && res.code !== "STALE") {
+            showToast(res.error);
+          }
+          resolve(res ?? null);
+        });
     });
-  };
 
   const handleLeave = () => {
-    if (!socket.connected) {
+    const finish = () => {
       clearSession();
       setRoomState(null);
       window.history.replaceState(null, "", "/");
+    };
+    if (!socket.connected) {
+      finish();
       return;
     }
-    socket.timeout(5000).emit("room:leave", {}, () => {
-      clearSession();
-      setRoomState(null);
-      window.history.replaceState(null, "", "/");
-    });
+    socket.timeout(5000).emit("room:leave", {}, finish);
   };
 
-  const handleFetchLedger = (): Promise<RoomLedgerView | null> => {
-    return new Promise((resolve) => {
-      socket.emit(
-        "room:ledger",
-        {},
-        (res: { ok: boolean; ledger?: RoomLedgerView; error?: string }) => {
-          if (res?.ok && res.ledger) resolve(res.ledger);
-          else {
-            if (res?.error) showToast(res.error);
-            resolve(null);
-          }
-        },
-      );
+  const handleFetchLedger = (): Promise<RoomLedgerView | null> =>
+    new Promise((resolve) => {
+      socket
+        .timeout(REQUEST_TIMEOUT_MS)
+        .emit(
+          "room:ledger",
+          {},
+          (
+            err: unknown,
+            res: { ok: boolean; ledger?: RoomLedgerView; error?: string },
+          ) => {
+            if (err) {
+              showToast("获取战绩超时，请稍后重试");
+              resolve(null);
+              return;
+            }
+            if (res?.ok && res.ledger) resolve(res.ledger);
+            else {
+              if (res?.error) showToast(res.error);
+              resolve(null);
+            }
+          },
+        );
     });
-  };
 
   return (
     <div className="relative h-full">
@@ -237,13 +238,17 @@ export function App() {
       {roomState ? (
         <PokerTableView
           state={roomState}
-          socketConnected={socketConnected}
-          rttMs={rttMs}
-          onStartGame={() => emitChecked("game:start")}
+          socketConnected={net.connected}
+          netDegraded={net.degraded}
+          rttMs={net.rttMs}
+          onStartGame={(afterHand: number) => emitChecked("game:start", { afterHand })}
           onRestartGame={() => emitChecked("game:restart")}
-          onTogglePause={() => emitChecked("game:toggle_pause")}
-          onAction={(type: ActionType, amount?: number) =>
-            emitChecked("game:action", { type, amount })
+          onSetPaused={(paused: boolean) => emitChecked("game:toggle_pause", { paused })}
+          onAction={(type: ActionType, amount: number | undefined, turnSeq: number) =>
+            emitChecked("game:action", { type, amount, turnSeq })
+          }
+          onPreAction={(preAction: PreAction | null) =>
+            emitChecked("game:preaction", { preAction })
           }
           onRebuy={(amount?: number) => emitChecked("game:rebuy", { amount })}
           onAddBots={(count: number) => emitChecked("room:add_bots", { count })}
@@ -267,6 +272,7 @@ export function App() {
           error={error}
           onCreate={handleCreate}
           onJoin={handleJoin}
+          onResume={replaced && saved ? handleResumeHere : undefined}
         />
       )}
     </div>

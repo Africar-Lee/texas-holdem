@@ -39,9 +39,14 @@ export function clearSession(): void {
 export const socket: Socket = io({
   autoConnect: true,
   transports: ["websocket", "polling"],
-  timeout: 30000,
+  // Fall back to HTTP long-polling if WebSockets are blocked on the player's network
+  // (without this, socket.io-client v4.8 only ever tries the first transport).
+  tryAllTransports: true,
+  timeout: 20000,
   reconnection: true,
   reconnectionAttempts: Infinity,
-  reconnectionDelay: 1000,
-  reconnectionDelayMax: 5000,
+  // Reconnect quickly: a player on the clock can't afford a long back-off.
+  reconnectionDelay: 500,
+  reconnectionDelayMax: 2500,
+  randomizationFactor: 0.3,
 });

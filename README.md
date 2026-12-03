@@ -83,7 +83,12 @@ npm test
 
 # 4. 启动本地开发模式（后端 :3000，前端 Vite 热更新 :5173）
 npm run dev
+
+# 5. 模拟跨洋网络（约 400ms 往返 + 100ms 抖动）进行开发调试
+npm run dev:lag
 ```
+
+> `dev:lag` 在服务端对每个收发包注入延迟（仅非生产环境生效），用于在本机复现澳洲 ↔ 美国这类高延迟链路下的手感。也可以自定义：`npm run dev -w server -- --sim-rtt=600 --sim-jitter=150`。
 
 打开 `http://localhost:5173` 创建房间后，可另开一个无痕窗口或手机浏览器访问邀请链接测试多人联机。
 
@@ -186,13 +191,21 @@ nginx -t && systemctl reload nginx
   - `room:update_config`：房主在局间修改规则或密码
   - `room:kick`：房主在局间移除离线/指定玩家
   - `room:ledger`：获取本房间玩家盈亏榜与近期流水明细
-  - `game:start`：房主开始牌局 / 立即下一局
-  - `game:toggle_pause`：房主暂停或恢复自动开局
-  - `game:action`：执行玩家操作（`fold` / `check` / `call` / `bet` / `raise`）
+  - `game:start`：房主开始牌局 / 立即下一局（携带 `afterHand`，迟到的重复点击会被当作无操作）
+  - `game:toggle_pause`：房主暂停或恢复自动开局（携带目标状态 `paused`，重复点击幂等）
+  - `game:action`：执行玩家操作（`fold` / `check` / `call` / `bet` / `raise`），携带 `turnSeq`；牌桌已变化时返回 `code: "STALE"` 并忽略，避免延迟或连点落到下一轮
+  - `game:preaction`：预选操作（过牌/弃牌、过牌、跟注 X、跟任何注），轮到该玩家时由服务端立即执行，省去一次网络往返
   - `game:rebuy`：玩家在允许条件下进行补码
+  - `net:ping`：心跳与时钟同步（返回服务器时间，客户端据此校准倒计时；连续两次无响应会主动重连）
 - **服务端推送**：
   - `room:state`：按玩家视角脱敏后的牌桌全量状态
   - `room:kicked` / `room:replaced`：被房主移出或在其他标签页重连通知
+
+### 高延迟与断线处理
+
+- 倒计时以服务器时钟为准（客户端用 `net:ping` 估算时钟偏差），服务端在显示的截止时间之后再留 1.5 秒宽限，最后一秒点出的操作即使还在路上也会被接受。
+- 短暂断线由 Socket.IO 连接状态恢复无缝接回，客户端每次连上也会再发一次 `room:reconnect` 作为兜底。
+- 牌局中途离开：本手内先自动弃牌并保留其已下注筹码在底池（All-in 玩家的牌仍然有效），本手结束后再离座。
 
 ---
 

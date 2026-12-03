@@ -5,18 +5,27 @@ import { fileURLToPath } from "node:url";
 import compression from "compression";
 import express from "express";
 import { Server } from "socket.io";
-import { RoomManager } from "./rooms/RoomManager.js";
+import type { PingAck } from "@holdem/shared";
+import {
+  installLatencySimulation,
+  readLatencySimFromEnv,
+  type LatencySimOptions,
+} from "./net/latencySim.js";
+import { RoomManager, type RoomManagerOptions } from "./rooms/RoomManager.js";
 import { RoomLedgerStore } from "./storage/ledger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? "0.0.0.0";
 
-export async function createAppServer(options?: {
-  dataDir?: string;
-  serveClient?: boolean;
-  botDelayMs?: number;
-}) {
+export async function createAppServer(
+  options?: {
+    dataDir?: string;
+    serveClient?: boolean;
+    /** Development/test only: simulate a high-latency link. */
+    simulateLatency?: LatencySimOptions;
+  } & RoomManagerOptions,
+) {
   const app = express();
   app.disable("x-powered-by");
   app.use(compression());
@@ -31,8 +40,11 @@ export async function createAppServer(options?: {
       process.env.NODE_ENV === "production"
         ? undefined
         : { origin: "*", methods: ["GET", "POST"] },
-    pingInterval: 25000,
-    pingTimeout: 60000,
+    // Server-side liveness: a vanished client is marked offline within ~25s. Fast detection on the
+    // client side is done by the app-level net:ping heartbeat (see client/src/net.ts), which forces
+    // a reconnect after two missed pings; recovery makes such reconnects cheap.
+    pingInterval: 10000,
+    pingTimeout: 15000,
     connectTimeout: 45000,
     connectionStateRecovery: {
       maxDisconnectionDuration: 2 * 60 * 1000,
@@ -41,10 +53,23 @@ export async function createAppServer(options?: {
     perMessageDeflate: false, // saves CPU/RAM on 2C2G servers
   });
 
-  const roomManager = new RoomManager(io, ledger, options?.botDelayMs);
+  const simulateLatency =
+    options?.simulateLatency ??
+    (process.env.NODE_ENV === "production" ? undefined : readLatencySimFromEnv());
+  if (simulateLatency) {
+    installLatencySimulation(io, simulateLatency);
+  }
+
+  const roomManager = new RoomManager(io, ledger, {
+    botDelayMs: options?.botDelayMs,
+    turnGraceMs: options?.turnGraceMs,
+    preActionDelayMs: options?.preActionDelayMs,
+  });
   io.on("connection", (socket) => {
-    socket.on("net:ping", (cb?: () => void) => {
-      cb?.();
+    // Heartbeat + clock sync: the client estimates its offset to the server clock from the
+    // lowest-RTT samples, so turn countdowns don't depend on the player's device clock.
+    socket.on("net:ping", (cb?: (ack: PingAck) => void) => {
+      if (typeof cb === "function") cb({ t: Date.now() });
     });
     roomManager.registerSocket(socket);
   });

@@ -9,6 +9,8 @@ interface LobbyProps {
   error?: string;
   onCreate: (payload: CreateRoomPayload) => void;
   onJoin: (payload: JoinRoomPayload) => void;
+  /** Shown when another tab/device took over this seat: take it back on this page. */
+  onResume?: () => void;
 }
 
 export function Lobby({
@@ -18,6 +20,7 @@ export function Lobby({
   error,
   onCreate,
   onJoin,
+  onResume,
 }: LobbyProps) {
   const [tab, setTab] = useState<"join" | "create">(
     initialRoomCode ? "join" : "create",
@@ -108,6 +111,16 @@ export function Lobby({
           <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
             {error}
           </div>
+        )}
+
+        {onResume && (
+          <button
+            type="button"
+            onClick={onResume}
+            className="mb-4 w-full rounded-xl border border-emerald-500/40 bg-emerald-500/15 py-2.5 text-sm font-semibold text-emerald-200 hover:bg-emerald-500/25"
+          >
+            在此页面继续游戏
+          </button>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
