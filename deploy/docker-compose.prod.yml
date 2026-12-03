@@ -1,0 +1,17 @@
+services:
+  holdem:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.prod
+    container_name: texas-holdem
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOST=0.0.0.0
+      - DATA_DIR=/app/data
+    mem_limit: 256m

@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow-x: hidden;
+  }
+}
+
+/* Felt poker table texture without external images (zero bandwidth cost) */
+.poker-felt {
+  background: radial-gradient(ellipse at center, #146c43 0%, #0d4b2f 58%, #072d1c 100%);
+  box-shadow:
+    inset 0 0 40px rgba(0, 0, 0, 0.55),
+    0 18px 45px rgba(0, 0, 0, 0.7);
+}
+
+.poker-rail {
+  background: linear-gradient(145deg, #4b2e1e 0%, #2a1810 50%, #3d2417 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(255, 255, 255, 0.14),
+    inset 0 -4px 10px rgba(0, 0, 0, 0.7),
+    0 20px 50px rgba(0, 0, 0, 0.8);
+}
+
+@keyframes dealPop {
+  0% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-deal {
+  animation: dealPop 0.2s ease-out both;
+}
+
+@keyframes pulseRing {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.9), 0 0 18px rgba(251, 191, 36, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.55), 0 0 28px rgba(251, 191, 36, 0.8);
+  }
+}
+
+.active-turn-glow {
+  animation: pulseRing 1.4s ease-in-out infinite;
+}

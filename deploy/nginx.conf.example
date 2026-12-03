@@ -1,0 +1,41 @@
+# 阿里云 Nginx 反向代理配置示例（含 WebSocket 与 Gzip 压缩）
+# 放到 /etc/nginx/conf.d/holdem.conf 后执行: nginx -t && systemctl reload nginx
+
+server {
+    listen 80;
+    server_name your-domain.com; # 替换为你的域名或服务器公网 IP
+
+    # 开启 Gzip 压缩，减少低带宽服务器静态资源传输延迟
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 6;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml text/javascript image/svg+xml;
+
+    # Socket.IO WebSocket 长连接代理
+    location /socket.io/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # 防止长连接空闲被 Nginx 提前断开
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    # 前端静态资源与 API
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

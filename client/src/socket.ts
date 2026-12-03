@@ -1,0 +1,45 @@
+import { io, type Socket } from "socket.io-client";
+
+const STORAGE_KEY = "holdem_session_v1";
+
+export interface SavedSession {
+  roomCode: string;
+  sessionToken: string;
+  nickname: string;
+}
+
+export function loadSavedSession(): SavedSession | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedSession;
+    if (parsed?.roomCode && parsed?.sessionToken) return parsed;
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveSession(session: SavedSession): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSession(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export const socket: Socket = io({
+  autoConnect: true,
+  transports: ["websocket", "polling"],
+  reconnection: true,
+  reconnectionDelay: 800,
+  reconnectionDelayMax: 4000,
+});

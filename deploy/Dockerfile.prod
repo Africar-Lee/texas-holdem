@@ -1,0 +1,24 @@
+# 适用于低配服务器：直接打包本地已构建好的 dist 产物，仅在镜像内安装生产依赖
+FROM node:22-alpine
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV HOST=0.0.0.0
+ENV DATA_DIR=/app/data
+
+COPY package.json ./
+COPY shared/package.json ./shared/
+COPY server/package.json ./server/
+COPY client/package.json ./client/
+
+RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmmirror.com
+
+COPY shared/dist ./shared/dist
+COPY server/dist ./server/dist
+COPY client/dist ./client/dist
+
+RUN mkdir -p /app/data
+EXPOSE 3000
+
+CMD ["node", "--max-old-space-size=256", "server/dist/index.js"]

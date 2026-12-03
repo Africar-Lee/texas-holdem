@@ -1,0 +1,14 @@
+services:
+  holdem:
+    build: .
+    container_name: texas-holdem
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+    mem_limit: 300m
