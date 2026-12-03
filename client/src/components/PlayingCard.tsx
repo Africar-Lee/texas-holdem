@@ -37,12 +37,12 @@ interface PlayingCardProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<PlayingCardProps["size"]>, string> = {
-  xs: "w-9 h-13 sm:w-11 sm:h-15 text-xs rounded-md",
+  xs: "w-9 h-13 sm:w-11 sm:h-15 short:w-7 short:h-10 text-xs rounded-md",
   /** Opponent's hand turned face up: stays compact on phones. */
-  reveal: "w-9 h-13 sm:w-14 sm:h-20 text-xs sm:text-base rounded-md sm:rounded-lg !p-1 sm:!p-2",
-  sm: "w-12 h-17 sm:w-14 sm:h-20 text-sm sm:text-base rounded-lg",
-  md: "w-15 h-22 sm:w-20 sm:h-28 text-base sm:text-xl rounded-xl",
-  lg: "w-18 h-26 sm:w-22 sm:h-31 text-lg sm:text-2xl rounded-xl",
+  reveal: "w-9 h-13 sm:w-14 sm:h-20 short:w-9 short:h-13 text-xs sm:text-base short:text-xs rounded-md sm:rounded-lg short:rounded-md !p-1 sm:!p-2 short:!p-1",
+  sm: "w-12 h-17 sm:w-14 sm:h-20 short:w-12 short:h-17 text-sm sm:text-base short:text-sm rounded-lg",
+  md: "w-15 h-22 sm:w-20 sm:h-28 short:w-12 short:h-17 text-base sm:text-xl short:text-sm rounded-xl short:rounded-lg",
+  lg: "w-18 h-26 sm:w-22 sm:h-31 short:w-12 short:h-17 text-lg sm:text-2xl short:text-sm rounded-xl short:rounded-lg",
 };
 
 function SuitSvg({

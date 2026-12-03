@@ -46,7 +46,7 @@ type Float = { id: number; playerId: string; text: string; delay: number };
 
 let nextId = 1;
 
-function logSeq(id: string): number {
+export function logSeq(id: string): number {
   const n = Number(id.split("-").pop());
   return Number.isFinite(n) ? n : 0;
 }
@@ -60,7 +60,7 @@ function bubbleTone(text: string): string {
 }
 
 /** Turns a log line like "老王 跟注 All-in (900)" into the bubble text for 老王. */
-function parseActionLog(
+export function parseActionLog(
   text: string,
   players: RoomStateView["players"],
 ): { playerId: string; label: string } | null {

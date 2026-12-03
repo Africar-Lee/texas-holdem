@@ -23,8 +23,6 @@ import {
   ScrollText,
   Settings,
   Trash2,
-  Volume2,
-  VolumeX,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -51,6 +49,9 @@ import { FX, computeTransition, dealOrder } from "./fx/timeline";
 import { LedgerModal } from "./LedgerModal";
 import { SettingsModal } from "./SettingsModal";
 import { sfx } from "../utils/sound";
+import { buzz, useTurnAlert, useWakeLock } from "../utils/attention";
+import { SoundButton, VolumeSlider, useSoundSettings } from "./SoundControl";
+import { chipIntensity, useTableSounds } from "./fx/useTableSounds";
 import { serverNow } from "../net";
 
 interface PokerTableViewProps {
@@ -247,6 +248,59 @@ function betSpot(
   return best ?? spot;
 }
 
+/** Empty board slot, same box as a card of that size. */
+const BOARD_SLOT = { sm: "w-12 h-17 sm:w-14 sm:h-20", md: "w-15 h-22 sm:w-20 sm:h-28" } as const;
+
+function overlapArea(a: Rect, b: Rect): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/**
+ * Shift (vertically) and, if needed, shrink the pot row + board so it covers no seat: on a
+ * narrow phone the board fits in the gap between the upper and lower side seats. Prefers full
+ * size and the smallest shift; if nothing is clear, the least overlap.
+ */
+function fitCenter(
+  parts: Rect[],
+  cx: number,
+  cy: number,
+  seats: Rect[],
+): { s: number; dy: number } {
+  const margin = 6;
+  const dys = [0];
+  for (let d = 6; d <= 96; d += 6) dys.push(-d, d);
+  let best = { s: 1, dy: 0, o: Infinity };
+  for (let k = 0; k <= 8; k++) {
+    const s = 1 - k * 0.05;
+    for (const dy of dys) {
+      let o = 0;
+      for (const p of parts) {
+        const r = {
+          x: cx + p.x * s - margin,
+          y: cy + dy + p.y * s - margin,
+          w: p.w * s + 2 * margin,
+          h: p.h * s + 2 * margin,
+        };
+        for (const q of seats) o += overlapArea(r, q);
+      }
+      if (o === 0) return { s: Math.round(s * 100) / 100, dy };
+      if (o < best.o) best = { s, dy, o };
+    }
+  }
+  return { s: Math.round(best.s * 100) / 100, dy: best.dy };
+}
+
+/** Keyboard hint on a button, shown only where there is a mouse/trackpad. */
+function Kbd({ k }: { k: string }) {
+  return (
+    <kbd className="ml-1.5 hidden rounded border border-current/35 px-1 py-px align-middle font-mono text-[10px] leading-none opacity-70 pointer-fine:inline-block">
+      {k}
+    </kbd>
+  );
+}
+
 function sameGeometry(a: TableGeometry | null, b: TableGeometry): boolean {
   if (!a) return false;
   const r = (v: number) => Math.round(v);
@@ -292,7 +346,7 @@ export function PokerTableView({
   const isHost = Boolean(me?.isHost);
   const avail = state.availableActions;
 
-  const [muted, setMuted] = useState(false);
+  const sound = useSoundSettings();
   const [fourColor, setFourColor] = useState(() => {
     try {
       const saved = localStorage.getItem(DECK_COLOR_KEY);
@@ -330,7 +384,8 @@ export function PokerTableView({
   const preActionReqRef = useRef(0);
 
   const prevTurnRef = useRef<boolean>(false);
-  const prevStreetRef = useRef<string>(state.street);
+  /** When you last clicked an action (its sound already played; skip the echo from the log). */
+  const localActionAt = useRef(0);
 
   useEffect(() => {
     if (pending && pending.turnSeq !== state.turnSeq) setPending(null);
@@ -359,21 +414,15 @@ export function PokerTableView({
     return () => clearInterval(id);
   }, [state.turnDeadline]);
 
-  // Sound cues
+  // Your turn: a chime (also in the background), a buzz on phones, the tab title flashes
+  // while you are away; and the screen stays on while you are seated.
+  const isMyTurn = Boolean(avail) && !state.myPreAction;
   useEffect(() => {
-    const isMyTurn = Boolean(avail);
-    if (isMyTurn && !prevTurnRef.current) {
-      sfx.playTurn();
-    }
+    if (isMyTurn && !prevTurnRef.current) sfx.play("turn", { evenHidden: true });
     prevTurnRef.current = isMyTurn;
-  }, [avail]);
-
-  useEffect(() => {
-    if (state.street === "showdown" && prevStreetRef.current !== "showdown") {
-      sfx.playWin();
-    }
-    prevStreetRef.current = state.street;
-  }, [state.street]);
+  }, [isMyTurn]);
+  useTurnAlert(isMyTurn);
+  useWakeLock(Boolean(me));
 
   const countdownProgress = useMemo(() => {
     if (!state.turnDeadline || state.config.actionTimeoutSec <= 0) return null;
@@ -436,10 +485,13 @@ export function PokerTableView({
   // table as it is, and only later changes move.
   const hasRenderedRef = useRef(false);
   const animate = hasRenderedRef.current;
+  useTableSounds({ state, transition, animate, localActionAt });
 
   // Positions of seats and pot inside the table area, for chips and cards that travel.
   const tableRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLSpanElement>(null);
+  const centerRef = useRef<HTMLDivElement>(null);
+  const [centerFit, setCenterFit] = useState({ s: 1, dy: 0 });
   const seatEls = useRef(new Map<number, HTMLDivElement>());
   const [geom, setGeom] = useState<TableGeometry | null>(null);
   const [, setResizeTick] = useState(0);
@@ -470,6 +522,26 @@ export function PokerTableView({
       ([seat, node]) => [seat, local(node.getBoundingClientRect())] as const,
     );
     const area = { w: box.width, h: box.height };
+
+    // Fit the pot row + board between the seats. Natural (untransformed) layout is used, so
+    // the current shift/scale never feeds back into the measurement.
+    const c = centerRef.current;
+    const felt = c?.offsetParent as HTMLElement | null;
+    if (c && felt) {
+      const fr = felt.getBoundingClientRect();
+      const W = c.offsetWidth;
+      const H = c.offsetHeight;
+      const cx = fr.left - box.left + felt.clientLeft + c.offsetLeft + W / 2;
+      const cy = fr.top - box.top + felt.clientTop + c.offsetTop + H / 2;
+      const parts = [...c.querySelectorAll<HTMLElement>("[data-fit]")].map((n) => ({
+        x: n.offsetLeft - W / 2,
+        y: n.offsetTop - H / 2,
+        w: n.offsetWidth,
+        h: n.offsetHeight,
+      }));
+      const fit = fitCenter(parts, cx, cy, seatRects.map(([, r]) => r));
+      if (fit.s !== centerFit.s || fit.dy !== centerFit.dy) setCenterFit(fit);
+    }
     const seats: Record<number, SeatGeometry> = {};
     for (const [seat, r] of seatRects) {
       seats[seat] = {
@@ -516,6 +588,7 @@ export function PokerTableView({
   };
 
   const narrowTable = (geom?.width ?? window.innerWidth) < 560;
+  const boardSize = narrowTable ? "sm" : "md";
   const handInProgress =
     state.street === "preflop" ||
     state.street === "flop" ||
@@ -554,12 +627,6 @@ export function PokerTableView({
     const data = await onFetchLedger();
     setLedgerData(data);
     setLedgerLoading(false);
-  };
-
-  const toggleMute = () => {
-    const next = !muted;
-    sfx.muted = next;
-    setMuted(next);
   };
 
   const toggleFourColor = () => {
@@ -646,9 +713,24 @@ export function PokerTableView({
 
   const handleActionClick = (type: ActionType, amount?: number) => {
     if (pending || !socketConnected) return;
-    if (type === "fold") sfx.playFold();
-    else if (type === "check") sfx.playCheck();
-    else sfx.playChip();
+    // Sound right away: the server's answer is a round trip (~400ms) later.
+    localActionAt.current = performance.now();
+    const allIn =
+      (type === "call" && avail?.isAllInCall) ||
+      ((type === "bet" || type === "raise") &&
+        avail !== undefined &&
+        amount !== undefined &&
+        amount >= avail.maxBetOrRaiseTo);
+    if (type === "fold") sfx.play("fold");
+    else if (type === "check") sfx.play("check");
+    else if (allIn) sfx.play("allin");
+    else
+      sfx.play("chips", {
+        intensity: chipIntensity(
+          type === "call" ? (avail?.callAmount ?? 0) : (amount ?? 0),
+          state.currentBigBlind,
+        ),
+      });
 
     const seq = state.turnSeq;
     setPending({ label: describeAction(type, amount), turnSeq: seq, type });
@@ -700,6 +782,90 @@ export function PokerTableView({
   const actionsLocked = Boolean(pending) || !socketConnected;
   /** It's our turn and the server is about to run our pre-action: keep showing the pre-action row. */
   const preActionExecuting = Boolean(avail && state.myPreAction);
+  const showSizing = Boolean(avail && !preActionExecuting && (avail.canBet || avail.canRaise));
+  const resultLines = state.showdownResults?.map((res, idx) => {
+    const names = res.winnerIds
+      .map((id) => state.players.find((p) => p.playerId === id)?.nickname ?? id)
+      .join("、");
+    return (
+      <div key={`res-${idx}`}>
+        {state.showdownResults!.length > 1 ? (idx === 0 ? "主池：" : `边池${idx}：`) : "本局获胜："}
+        <span className="font-bold text-amber-300">{names}</span> (+{res.potAmount})
+        {res.winningHandName ? ` · ${res.winningHandName}` : ""}
+      </div>
+    );
+  });
+
+  const statusText = preActionExecuting
+    ? "轮到你了，正在执行预选操作…"
+    : avail
+      ? `轮到你行动${remainSec !== null ? ` · 剩 ${remainSec}s` : ""}`
+      : state.street === "waiting"
+        ? "等待牌局开始…"
+        : state.street === "showdown"
+          ? state.phase === "paused"
+            ? "已暂停自动开局，等待房主点击下一局"
+            : "本局结束，即将自动开始下一局…"
+          : state.activeSeat !== null
+            ? `等待 ${
+                state.players.find((p) => p.seatIndex === state.activeSeat)?.nickname ?? "玩家"
+              } 行动${remainSec !== null ? ` (${remainSec}s)` : ""}…`
+            : me && me.status === "folded"
+              ? "你已弃牌，等待本局结束…"
+              : "正在亮出公共牌…";
+
+  // Last seconds of your turn: a tick per second, sharper (and a buzz) for the final three.
+  const lastTickRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!avail || pending || state.myPreAction || remainSec === null || remainSec > 5 || remainSec <= 0) {
+      lastTickRef.current = null;
+      return;
+    }
+    if (lastTickRef.current === remainSec) return;
+    lastTickRef.current = remainSec;
+    sfx.play(remainSec <= 3 ? "tickUrgent" : "tick", { evenHidden: true });
+    if (remainSec <= 3) buzz(35);
+  }, [remainSec, avail, pending, state.myPreAction]);
+
+  // Keyboard: F fold, C check/call, R bet/raise, 1–8 quick sizes, ↑/↓ adjust the amount.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      const typing =
+        (tag === "INPUT" && (el as HTMLInputElement).type !== "range") ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(el?.isContentEditable);
+      if (typing || showSettings || showLedger) return;
+      if (!avail || preActionExecuting || actionsLocked) return;
+      const key = e.key.toLowerCase();
+      const canSize = avail.canBet || avail.canRaise;
+      if (key === "f") {
+        e.preventDefault();
+        handleActionClick("fold");
+      } else if (key === "c") {
+        e.preventDefault();
+        if (avail.canCheck) handleActionClick("check");
+        else if (avail.canCall) handleActionClick("call");
+      } else if ((key === "r" || key === "b") && canSize) {
+        e.preventDefault();
+        handleActionClick(avail.canBet ? "bet" : "raise", raiseTo);
+      } else if (/^[1-8]$/.test(key) && canSize) {
+        const preset = presets[Number(key) - 1];
+        if (!preset) return;
+        e.preventDefault();
+        setRaiseAmount(presetAmount(preset));
+        setPresetPick(preset.label);
+      } else if ((key === "arrowup" || key === "arrowdown") && canSize && tag !== "INPUT") {
+        e.preventDefault();
+        stepRaise(key === "arrowup" ? 1 : -1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
   /** Highlight on the button whose request is in flight. */
   const pendingRing = (...types: ActionType[]) =>
     pending && types.includes(pending.type)
@@ -714,9 +880,9 @@ export function PokerTableView({
       (me.status !== "playing" && me.status !== "allin"));
 
   return (
-    <div className="flex h-full flex-col bg-slate-950 text-slate-100 select-none">
+    <div className="grid h-full grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto] bg-slate-950 text-slate-100 select-none dock:grid-cols-[minmax(0,1fr)_auto] dock:grid-rows-[auto_minmax(0,1fr)]">
       {/* Top Bar */}
-      <header className="relative z-30 flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/95 px-3 py-2 sm:flex-wrap sm:py-2.5 sm:px-5">
+      <header className="relative z-30 col-span-full flex items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/95 px-3 py-2 sm:py-2.5 sm:px-5">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-800 px-2.5 py-1.5 text-sm sm:px-3 sm:text-base font-mono font-bold text-emerald-300">
             <span>
@@ -779,7 +945,8 @@ export function PokerTableView({
           </div>
         </div>
 
-        <div className="hidden sm:flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Wide screens: all buttons, on one row (the header never wraps: it would push the table) */}
+        <div className="hidden shrink-0 items-center gap-2 xl:flex short:hidden">
           {canRebuyNow && (
             <button
               type="button"
@@ -823,7 +990,7 @@ export function PokerTableView({
               className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
             >
               <Trash2 className="h-4 w-4" />
-              <span className="hidden lg:inline">清空Bot</span>
+              <span className="hidden 2xl:inline">清空Bot</span>
             </button>
           )}
 
@@ -850,7 +1017,7 @@ export function PokerTableView({
             }`}
           >
             <Palette className="h-4 w-4" />
-            <span className="hidden md:inline">
+            <span className="hidden 2xl:inline">
               {fourColor ? "四色牌" : "双色牌"}
             </span>
           </button>
@@ -861,7 +1028,7 @@ export function PokerTableView({
             className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700"
           >
             <History className="h-4 w-4 text-emerald-400" />
-            <span className="hidden sm:inline">战绩流水</span>
+            <span className="hidden 2xl:inline">战绩流水</span>
           </button>
 
           <button
@@ -874,7 +1041,7 @@ export function PokerTableView({
             }`}
           >
             <ScrollText className="h-4 w-4" />
-            <span className="hidden sm:inline">日志</span>
+            <span className="hidden 2xl:inline">日志</span>
           </button>
 
           {isHost && (
@@ -884,22 +1051,11 @@ export function PokerTableView({
               className="inline-flex items-center gap-1 rounded-xl bg-slate-800 px-3 py-1.5 text-xs sm:text-sm font-medium text-slate-200 hover:bg-slate-700"
             >
               <Settings className="h-4 w-4" />
-              <span className="hidden sm:inline">设置</span>
+              <span className="hidden 2xl:inline">设置</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={toggleMute}
-            title={muted ? "开启音效" : "静音"}
-            className="rounded-xl bg-slate-800 p-2 text-slate-300 hover:bg-slate-700"
-          >
-            {muted ? (
-              <VolumeX className="h-4 w-4 text-rose-400" />
-            ) : (
-              <Volume2 className="h-4 w-4 text-emerald-400" />
-            )}
-          </button>
+          <SoundButton s={sound} />
 
           <button
             type="button"
@@ -912,8 +1068,8 @@ export function PokerTableView({
           </button>
         </div>
 
-        {/* Phones: one row; everything else lives in the menu */}
-        <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+        {/* Narrower screens: one row; everything else lives in the menu */}
+        <div className="flex shrink-0 items-center gap-1.5 xl:hidden short:flex">
           {canRebuyNow && (
             <button
               type="button"
@@ -936,8 +1092,8 @@ export function PokerTableView({
         </div>
         {menuOpen && (
           <>
-            <div className="fixed inset-0 z-40 sm:hidden" onClick={() => setMenuOpen(false)} />
-            <div className="fx-fade-up absolute right-2 top-full z-50 mt-1.5 w-56 rounded-2xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl sm:hidden">
+            <div className="fixed inset-0 z-40 xl:hidden short:block" onClick={() => setMenuOpen(false)} />
+            <div className="fx-fade-up absolute right-2 top-full z-50 mt-1.5 max-h-[80dvh] w-56 overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-1.5 shadow-2xl xl:hidden short:block">
               {[
                 isHost && emptySeatCount > 0
                   ? { key: "bot", icon: Bot, label: "添加 1 个 Bot", run: () => onAddBots(1) }
@@ -980,12 +1136,6 @@ export function PokerTableView({
                   label: showLogs ? "关闭牌局日志" : "牌局日志",
                   run: () => setShowLogs((v) => !v),
                 },
-                {
-                  key: "mute",
-                  icon: muted ? VolumeX : Volume2,
-                  label: muted ? "开启音效" : "静音",
-                  run: toggleMute,
-                },
                 { key: "leave", icon: LogOut, label: "离开房间", run: onLeave, danger: true },
               ]
                 .filter((x): x is NonNullable<typeof x> => Boolean(x))
@@ -1005,13 +1155,16 @@ export function PokerTableView({
                     {item.label}
                   </button>
                 ))}
+              <div className="mt-1 border-t border-slate-800 px-1.5 pb-1 pt-2">
+                <VolumeSlider s={sound} />
+              </div>
             </div>
           </>
         )}
       </header>
 
-      {/* Main Content: Table (left/center) + Action Panel (right on md+, bottom on mobile) */}
-      <div className="relative flex flex-1 min-h-0 flex-col md:flex-row overflow-hidden">
+      {/* Main Content */}
+      <div className="relative col-start-1 row-start-2 flex min-h-0 min-w-0 overflow-hidden">
         {/* Table Area */}
         <main className="relative flex-1 min-w-0 flex items-center justify-center p-2 sm:p-4 md:p-5 overflow-hidden">
           {(!socketConnected || netDegraded) && (
@@ -1031,32 +1184,20 @@ export function PokerTableView({
           )}
           <div
             ref={tableRef}
-            className="relative w-full max-w-5xl h-full min-h-[440px] sm:min-h-[520px] max-h-[820px]"
+            className="relative w-full max-w-5xl h-full min-h-[440px] sm:min-h-[520px] max-h-[820px] short:min-h-0"
           >
             {/* Felt Oval */}
             <div className="poker-rail absolute inset-x-[7%] inset-y-[14%] rounded-[999px] p-3 sm:p-5">
-              <div className="poker-felt relative h-full w-full rounded-[999px] border border-emerald-300/25 flex flex-col items-center justify-center px-6 md:pb-6 text-center">
-                {/* Host: start / next hand (between hands, when no bets are on the table) */}
-                {isHost && canModifyBetweenHands && (
-                  <div data-fx-avoid className="mb-2.5 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      disabled={
-                        state.players.filter(
-                          (p) =>
-                            p.chips > 0 && p.status !== "sitting_out" && !p.leaving,
-                        ).length < 2
-                      }
-                      onClick={() => onStartGame(state.handNumber)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-5 py-2 text-sm sm:text-base font-bold text-slate-950 shadow-lg hover:bg-amber-400 disabled:opacity-40"
-                    >
-                      <Play className="h-4 w-4 fill-current" />
-                      {state.handNumber === 0 ? "开始发牌" : "立即下一局"}
-                    </button>
-                  </div>
-                )}
+              <div className="poker-felt relative h-full w-full rounded-[999px] border border-emerald-300/25 flex flex-col items-center justify-center px-6 lg:pb-14 text-center">
+                {/* Pot row + board. Only these take space, and their size is fixed for the whole
+                    hand; the column is shifted/scaled to clear the seats (see fitCenter). */}
+                <div
+                  ref={centerRef}
+                  className="relative flex flex-col items-center"
+                  style={{ transform: `translateY(${centerFit.dy}px) scale(${centerFit.s})` }}
+                >
                 {/* Street & Pot Header */}
-                <div data-fx-avoid className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
+                <div data-fx-avoid data-fit className="mb-2.5 flex flex-wrap items-center justify-center gap-2">
                   <span className="rounded-full bg-black/40 px-3.5 py-1 text-xs sm:text-sm font-semibold text-emerald-200">
                     {/* Phones: just "翻前"; the English name joins on wider screens */}
                     {STREET_LABELS[state.street].split(" (")[0]}
@@ -1115,25 +1256,11 @@ export function PokerTableView({
                   )}
                 </div>
 
-                {/* Side pots breakdown when > 1 pot */}
-                {state.pots.length > 1 && (
-                  <div className="mb-2.5 flex flex-wrap justify-center gap-2">
-                    {state.pots.map((pot, idx) => (
-                      <span
-                        key={`pot-${idx}`}
-                        className="rounded-lg bg-black/45 px-2.5 py-0.5 text-xs sm:text-sm font-mono font-semibold text-amber-200"
-                      >
-                        {idx === 0 ? "主池" : `边池${idx}`} {pot.amount}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Community Cards */}
-                <div className="my-2 flex items-center justify-center gap-2 sm:gap-3 min-h-[5.8rem] sm:min-h-[7.2rem]">
-                  {state.communityCards.length > 0 ? (
-                    <div data-fx-avoid className="flex items-center justify-center gap-2 sm:gap-3">
-                    {state.communityCards.map((card, i) => (
+                {/* Community cards: five fixed slots, filled from the left like a real board */}
+                <div data-fx-avoid data-fit className="relative flex items-center justify-center gap-2 sm:gap-3">
+                  {Array.from({ length: 5 }, (_, i) => {
+                    const card = state.communityCards[i];
+                    return card ? (
                       <Enter
                         key={`board-${state.handNumber}-${i}-${card}`}
                         fx={animate ? "fx-flip" : null}
@@ -1146,26 +1273,47 @@ export function PokerTableView({
                       >
                         <PlayingCard
                           card={card}
-                          size="md"
+                          size={boardSize}
                           fourColor={fourColor}
                           highlight={Boolean(boardBest?.includes(card))}
                           dimmed={Boolean(boardBest && !boardBest.includes(card))}
                           emphasisDelayMs={emphasisDelay}
                         />
                       </Enter>
-                    ))}
-                    </div>
-                  ) : state.street === "waiting" ? (
-                    <div className="text-sm sm:text-base font-medium text-emerald-100/80">
+                    ) : (
+                      <div
+                        key={`slot-${i}`}
+                        className={`${BOARD_SLOT[boardSize]} rounded-xl border border-dashed border-emerald-100/15 ${
+                          state.street === "waiting" ? "invisible" : ""
+                        }`}
+                      />
+                    );
+                  })}
+                  {state.street === "waiting" && (
+                    <div className="absolute inset-0 flex items-center justify-center px-2 text-center text-sm font-medium text-emerald-100/85 sm:text-base">
                       {state.players.length < 2
                         ? "等待更多好友加入（至少 2 人可开局）..."
                         : isHost
                           ? "全员就绪，点击“开始发牌”"
                           : "等待房主开始游戏..."}
                     </div>
-                  ) : null}
+                  )}
                 </div>
 
+                {/* Under the board, drawn over the felt (never pushes it): the result, or side pots */}
+                <div className="pointer-events-none absolute left-1/2 top-full z-20 mt-2.5 flex w-max max-w-[min(32rem,92vw)] -translate-x-1/2 flex-col items-center">
+                  {state.street !== "showdown" && state.pots.length > 1 && (
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {state.pots.map((pot, idx) => (
+                        <span
+                          key={`pot-${idx}`}
+                          className="rounded-lg bg-black/55 px-2.5 py-0.5 font-mono text-xs font-semibold text-amber-200 sm:text-sm"
+                        >
+                          {idx === 0 ? "主池" : `边池${idx}`} {pot.amount}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 {/* Showdown Summary Banner */}
                 {state.street === "showdown" && state.showdownResults && (
                   <Enter
@@ -1176,36 +1324,13 @@ export function PokerTableView({
                         "--delay": `${transition?.showdownNew ? (boardBest ? transition.highlightAt : transition.payoutAt) : 0}ms`,
                       } as CSSProperties
                     }
-                    className="relative z-20 mt-2.5 max-w-lg rounded-xl border border-emerald-400/50 bg-black/80 px-4 py-2 text-xs sm:text-sm text-emerald-100 shadow-lg backdrop-blur-sm"
+                    className="relative z-20 max-w-lg rounded-xl border border-emerald-400/50 bg-black/80 short:hidden px-4 py-2 text-xs sm:text-sm text-emerald-100 shadow-lg backdrop-blur-sm"
                   >
-                    {state.showdownResults.map((res, idx) => {
-                      const names = res.winnerIds
-                        .map(
-                          (id) =>
-                            state.players.find((p) => p.playerId === id)
-                              ?.nickname ?? id,
-                        )
-                        .join("、");
-                      return (
-                        <div key={`res-${idx}`}>
-                          {state.showdownResults!.length > 1
-                            ? idx === 0
-                              ? "主池："
-                              : `边池${idx}：`
-                            : "本局获胜："}
-                          <span className="font-bold text-amber-300">
-                            {names}
-                          </span>{" "}
-                          (+{res.potAmount})
-                          {res.winningHandName
-                            ? ` · ${res.winningHandName}`
-                            : ""}
-                        </div>
-                      );
-                    })}
+                    {resultLines}
                   </Enter>
                 )}
-
+                </div>
+                </div>
               </div>
             </div>
 
@@ -1255,6 +1380,7 @@ export function PokerTableView({
                   compact={state.config.maxPlayers >= 7 || (narrowTable && state.config.maxPlayers >= 5)}
                   handNumber={state.handNumber}
                   motion={motionFor(slot.seatIndex, slot.player?.playerId)}
+                  handHint={slot.seatIndex === me?.seatIndex ? state.handHint : undefined}
                   pendingLabel={
                     slot.player?.playerId === state.myPlayerId
                       ? pending?.label
@@ -1269,269 +1395,9 @@ export function PokerTableView({
           </div>
         </main>
 
-        {/* Right Action Panel (Bottom dock on narrow phones, Right sidebar on md+) */}
-        <aside className="shrink-0 border-t md:border-t-0 md:border-l border-slate-800/80 bg-slate-900/95 px-3 py-3 md:w-76 lg:w-84 md:px-4 md:py-5 flex flex-col justify-center overflow-y-auto">
-          {avail && !preActionExecuting ? (
-            <div className="mx-auto w-full max-w-4xl space-y-3 md:space-y-4">
-              <div className="hidden md:flex items-center justify-between border-b border-slate-800 pb-2.5">
-                <span className="text-sm font-bold text-amber-300">
-                  轮到你行动
-                </span>
-                {remainSec !== null && (
-                  <span
-                    className={`rounded-lg px-2 py-0.5 font-mono text-xs font-bold ${
-                      remainSec <= 8
-                        ? "bg-rose-500/25 text-rose-200 animate-pulse"
-                        : "bg-amber-500/20 text-amber-200"
-                    }`}
-                  >
-                    {remainSec}s
-                  </span>
-                )}
-              </div>
-
-              {(avail.canBet || avail.canRaise) && (
-                <div
-                  className={`flex flex-wrap items-center gap-2.5 md:flex-col md:items-stretch md:gap-3.5 ${
-                    actionsLocked ? "pointer-events-none opacity-50" : ""
-                  }`}
-                >
-                  <div
-                    className={`grid w-full ${
-                      presets.length > 6 ? "grid-cols-8 gap-1" : "grid-cols-6 gap-1.5"
-                    } md:grid-cols-3 md:gap-2`}
-                  >
-                    {presets.map((preset) => {
-                      const amount = presetAmount(preset);
-                      const isAllIn = preset.kind === "allin";
-                      const isTimes = preset.kind === "times";
-                      const selected = presetPick === preset.label && amount === raiseTo;
-                      return (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => {
-                            setRaiseAmount(amount);
-                            setPresetPick(preset.label);
-                          }}
-                          aria-pressed={selected}
-                          aria-label={`${preset.label} ${amount}`}
-                          title={
-                            isTimes
-                              ? `加注至 ${amount}（当前注 ${state.currentHighestBet} 的 ${preset.times} 倍）`
-                              : `${avail.canBet ? "下注" : "加注至"} ${amount}`
-                          }
-                          className={`flex min-w-0 flex-col items-center rounded-xl border px-0.5 py-1.5 leading-tight transition md:px-2 md:py-2 ${
-                            selected
-                              ? "border-amber-400 bg-amber-500/20 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.35)]"
-                              : isAllIn
-                                ? "border-rose-500/45 bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
-                                : isTimes
-                                  ? "border-sky-500/35 bg-sky-900/45 text-sky-100 hover:bg-sky-800/60"
-                                  : "border-transparent bg-slate-800 text-slate-200 hover:bg-slate-700"
-                          }`}
-                        >
-                          <span className="text-[11px] font-bold sm:text-xs md:text-sm">
-                            {preset.label}
-                          </span>
-                          <span
-                            className={`font-mono text-[10px] sm:text-xs ${
-                              selected ? "text-amber-300" : "text-slate-400"
-                            }`}
-                          >
-                            {amount}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-1 min-w-[190px] items-center gap-2 md:flex-col md:items-stretch md:gap-2.5">
-                    {/* Slider stops: minimum raise, each chip unit, all-in */}
-                    <input
-                      type="range"
-                      min={0}
-                      max={grid.last}
-                      step={1}
-                      value={grid.indexOf(raiseTo)}
-                      onChange={(e) => {
-                        setRaiseAmount(grid.at(Number(e.target.value)));
-                        setPresetPick(null);
-                      }}
-                      aria-label="下注金额"
-                      aria-valuetext={String(raiseTo)}
-                      className="h-2.5 min-w-0 flex-1 md:flex-none md:w-full cursor-pointer accent-amber-400"
-                    />
-                    <div className="flex shrink-0 items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => stepRaise(-1)}
-                        disabled={raiseTo <= avail.minBetOrRaiseTo}
-                        aria-label={`减少 ${chipUnit}`}
-                        title={`减少 ${chipUnit}`}
-                        className="flex h-8 w-8 md:h-9 md:w-10 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
-                      >
-                        <Minus className="h-4 w-4" />
-                      </button>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={avail.minBetOrRaiseTo}
-                        max={avail.maxBetOrRaiseTo}
-                        value={raiseAmount}
-                        onChange={(e) => {
-                          const v = Math.floor(Number(e.target.value));
-                          setRaiseAmount(Number.isNaN(v) ? avail.minBetOrRaiseTo : v);
-                          setPresetPick(null);
-                        }}
-                        onBlur={() => setRaiseAmount(raiseTo)}
-                        aria-label="下注金额（可直接输入）"
-                        className="w-20 sm:w-24 md:flex-1 rounded-xl border border-slate-700 bg-slate-800 px-2 py-1.5 text-center font-mono text-sm md:text-base font-bold text-amber-300"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => stepRaise(1)}
-                        disabled={raiseTo >= avail.maxBetOrRaiseTo}
-                        aria-label={`增加 ${chipUnit}`}
-                        title={`增加 ${chipUnit}`}
-                        className="flex h-8 w-8 md:h-9 md:w-10 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-3 gap-2.5 md:grid-cols-2 md:gap-3">
-                <button
-                  type="button"
-                  disabled={actionsLocked}
-                  onClick={() => handleActionClick("fold")}
-                  className={`rounded-2xl bg-slate-800 py-3 md:py-3.5 text-sm md:text-base font-bold text-rose-300 hover:bg-rose-950/60 border border-slate-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50${pendingRing("fold")}`}
-                >
-                  {pending?.type === "fold"
-                    ? "弃牌…"
-                    : `弃牌 ${remainSec !== null ? `(${remainSec}s)` : ""}`}
-                </button>
-
-                {avail.canCheck ? (
-                  <button
-                    type="button"
-                    disabled={actionsLocked}
-                    onClick={() => handleActionClick("check")}
-                    className={`rounded-2xl bg-sky-600 py-3 md:py-3.5 text-sm md:text-base font-bold text-white hover:bg-sky-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50${pendingRing("check")}`}
-                  >
-                    {pending?.type === "check" ? "过牌…" : "过牌"}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={actionsLocked}
-                    onClick={() => handleActionClick("call")}
-                    className={`rounded-2xl bg-emerald-600 py-3 md:py-3.5 text-sm md:text-base font-bold text-white hover:bg-emerald-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50${pendingRing("call")}`}
-                  >
-                    {avail.isAllInCall
-                      ? `跟注 All-in (${avail.callAmount})`
-                      : `跟注 ${avail.callAmount}`}
-                    {pending?.type === "call" ? "…" : ""}
-                  </button>
-                )}
-
-                {avail.canBet || avail.canRaise ? (
-                  <button
-                    type="button"
-                    disabled={actionsLocked}
-                    onClick={() =>
-                      handleActionClick(avail.canBet ? "bet" : "raise", raiseTo)
-                    }
-                    className={`rounded-2xl bg-amber-500 py-3 md:col-span-2 md:py-4 text-sm md:text-base font-extrabold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50${pendingRing("bet", "raise")}`}
-                  >
-                    {pending && (pending.type === "bet" || pending.type === "raise")
-                      ? `${pending.label}…`
-                      : raiseTo >= avail.maxBetOrRaiseTo
-                        ? `All-in ${avail.maxBetOrRaiseTo}`
-                        : avail.canBet
-                          ? `下注 ${raiseTo}`
-                          : `加注至 ${raiseTo}`}
-                  </button>
-                ) : (
-                  <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/60 py-3 md:col-span-2 text-sm text-slate-500">
-                    不可加注
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-2.5 md:items-stretch md:gap-4">
-              <div className="rounded-xl md:border md:border-slate-800 md:bg-slate-950/60 md:px-4 md:py-3 py-1 text-center text-sm text-slate-300">
-                {preActionExecuting
-                  ? "轮到你了，正在执行预选操作…"
-                  : state.street === "waiting"
-                  ? "等待牌局开始..."
-                  : state.street === "showdown"
-                    ? state.phase === "paused"
-                      ? "已暂停自动开局，等待房主点击下一局"
-                      : "本局结束，即将自动开始下一局..."
-                    : state.activeSeat !== null
-                      ? `等待 ${
-                          state.players.find(
-                            (p) => p.seatIndex === state.activeSeat,
-                          )?.nickname ?? "玩家"
-                        } 行动${remainSec !== null ? ` (${remainSec}s)` : ""}...`
-                      : "正在亮出公共牌..."}
-              </div>
-
-              {(canPreAct || preActionExecuting) && (
-                <div className="grid w-full grid-cols-3 gap-2 md:grid-cols-1 md:gap-2.5">
-                  {(
-                    [
-                      { kind: "check_fold" },
-                      myToCall === 0
-                        ? { kind: "check" }
-                        : { kind: "call", amount: myToCall },
-                      { kind: "call_any" },
-                    ] as PreAction[]
-                  ).map((pre) => {
-                    const selected = isSamePreAction(
-                      preActionExecuting ? (state.myPreAction ?? null) : shownPreAction,
-                      pre,
-                    );
-                    return (
-                      <button
-                        key={pre.kind}
-                        type="button"
-                        disabled={!socketConnected || preActionExecuting}
-                        onClick={() => togglePreAction(pre)}
-                        title="预选操作：轮到你时由服务器立即执行，省去一次网络往返"
-                        className={`flex items-center justify-center md:justify-start gap-2 rounded-xl border px-2 py-2.5 md:px-4 md:py-3 text-xs sm:text-sm font-semibold transition disabled:opacity-50 ${
-                          selected
-                            ? "border-sky-400 bg-sky-600/35 text-sky-100"
-                            : "border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-700"
-                        }`}
-                      >
-                        <span
-                          className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                            selected ? "border-sky-300 bg-sky-400 text-slate-950" : "border-slate-500"
-                          }`}
-                        >
-                          {selected && <Check className="h-3 w-3" />}
-                        </span>
-                        {PRE_ACTION_LABELS[pre.kind]}
-                        {pre.kind === "call" ? ` ${pre.amount}` : ""}
-                        {selected && preActionExecuting ? " · 执行中…" : ""}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </aside>
-
-        {/* Action Log Drawer Overlay */}
+        {/* Action Log Side Panel / Mobile Overlay */}
         {showLogs && (
-          <aside className="absolute right-0 top-0 bottom-0 z-40 w-80 border-l border-slate-800 bg-slate-900/95 backdrop-blur-md flex flex-col shadow-2xl">
+          <aside className="absolute right-0 top-0 bottom-0 z-40 w-80 max-w-[90vw] border-l border-slate-800 bg-slate-900/95 backdrop-blur-md flex flex-col shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3 text-sm font-semibold text-slate-200">
               <span>牌局操作日志</span>
               <button
@@ -1563,6 +1429,262 @@ export function PokerTableView({
           </aside>
         )}
       </div>
+
+      {/* Action panel: a bar under the table (portrait) or a column beside it (wide screens,
+          landscape phones). Its size never depends on the game state, so the table never moves:
+          only what is inside the panel changes. */}
+      <footer className="col-start-1 row-start-3 h-[172px] border-t border-slate-800/80 bg-slate-900/95 px-3 py-3 sm:px-6 dock:col-start-2 dock:row-start-2 dock:h-auto dock:w-72 dock:overflow-y-auto dock:border-l dock:border-t-0 dock:px-3.5 dock:py-3.5 xl:w-80">
+        <div className="mx-auto flex h-full w-full max-w-4xl flex-col gap-2 dock:max-w-none dock:gap-2.5">
+          {/* Status. In the bar it takes the sizing rows' place when there is nothing to size. */}
+          <div
+            className={`${showSizing ? "hidden dock:flex" : "flex"} min-h-0 flex-1 items-center justify-center rounded-xl px-2 text-center text-sm dock:flex-none dock:justify-start dock:bg-slate-800/50 dock:px-3 dock:py-2.5 dock:text-left ${
+              isMyTurn ? "font-semibold text-amber-200" : "text-slate-400"
+            }`}
+          >
+            <div className="min-w-0">
+              {statusText}
+              {/* Landscape phones: the result goes here instead of under the board */}
+              {state.street === "showdown" && state.showdownResults && (
+                <div className="mt-2 hidden space-y-0.5 text-xs leading-relaxed text-emerald-100 short:block">
+                  {resultLines}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {showSizing && avail && (
+            <div
+              className={`flex h-[92px] shrink-0 flex-col gap-2 dock:mt-auto dock:h-auto ${
+                actionsLocked ? "pointer-events-none opacity-50" : ""
+              }`}
+            >
+              <div
+                className={`grid h-11 ${
+                  presets.length > 6 ? "grid-cols-8 gap-1" : "grid-cols-6 gap-1.5"
+                } sm:gap-2 dock:h-auto dock:auto-rows-[2.75rem] dock:grid-cols-4 dock:gap-1.5`}
+              >
+                  {presets.map((preset, idx) => {
+                    const amount = presetAmount(preset);
+                    const isAllIn = preset.kind === "allin";
+                    const isTimes = preset.kind === "times";
+                    const selected = presetPick === preset.label && amount === raiseTo;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setRaiseAmount(amount);
+                          setPresetPick(preset.label);
+                        }}
+                        aria-pressed={selected}
+                        aria-label={`${preset.label} ${amount}`}
+                        title={
+                          isTimes
+                            ? `加注至 ${amount}（当前注 ${state.currentHighestBet} 的 ${preset.times} 倍）`
+                            : `${avail.canBet ? "下注" : "加注至"} ${amount}`
+                        }
+                        className={`relative flex h-full min-w-0 flex-col items-center justify-center rounded-xl border px-0.5 leading-tight transition sm:px-2 ${
+                          selected
+                            ? "border-amber-400 bg-amber-500/20 text-amber-100 shadow-[0_0_10px_rgba(251,191,36,0.35)]"
+                            : isAllIn
+                              ? "border-rose-500/45 bg-rose-600/25 text-rose-200 hover:bg-rose-600/40"
+                              : isTimes
+                                ? "border-sky-500/35 bg-sky-900/45 text-sky-100 hover:bg-sky-800/60"
+                                : "border-transparent bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        <span className="pointer-events-none absolute right-1 top-0.5 hidden font-mono text-[9px] text-slate-500 pointer-fine:inline">
+                          {idx + 1}
+                        </span>
+                        <span className="text-[11px] font-bold sm:text-sm">{preset.label}</span>
+                        <span
+                          className={`font-mono text-[10px] sm:text-xs ${
+                            selected ? "text-amber-300" : "text-slate-400"
+                          }`}
+                        >
+                          {amount}
+                        </span>
+                      </button>
+                    );
+                  })}
+              </div>
+              <div className="flex h-10 shrink-0 items-center gap-2">
+                  {/* Slider stops: minimum raise, each chip unit, all-in */}
+                  <input
+                    type="range"
+                    min={0}
+                    max={grid.last}
+                    step={1}
+                    value={grid.indexOf(raiseTo)}
+                    onChange={(e) => {
+                      setRaiseAmount(grid.at(Number(e.target.value)));
+                      setPresetPick(null);
+                    }}
+                    aria-label="下注金额"
+                    aria-valuetext={String(raiseTo)}
+                    className="h-2.5 min-w-0 flex-1 cursor-pointer accent-amber-400"
+                  />
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => stepRaise(-1)}
+                      disabled={raiseTo <= avail.minBetOrRaiseTo}
+                      aria-label={`减少 ${chipUnit}`}
+                      title={`减少 ${chipUnit}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={avail.minBetOrRaiseTo}
+                      max={avail.maxBetOrRaiseTo}
+                      value={raiseAmount}
+                      onChange={(e) => {
+                        const v = Math.floor(Number(e.target.value));
+                        setRaiseAmount(Number.isNaN(v) ? avail.minBetOrRaiseTo : v);
+                        setPresetPick(null);
+                      }}
+                      onBlur={() => setRaiseAmount(raiseTo)}
+                      aria-label="下注金额（可直接输入）"
+                      className="w-20 sm:w-24 rounded-xl border border-slate-700 bg-slate-800 px-2 py-1.5 text-center font-mono text-sm font-bold text-amber-300"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => stepRaise(1)}
+                      disabled={raiseTo >= avail.maxBetOrRaiseTo}
+                      aria-label={`增加 ${chipUnit}`}
+                      title={`增加 ${chipUnit}`}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-35"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+              </div>
+            </div>
+          )}
+          {!showSizing && <div className="hidden dock:block dock:flex-1" />}
+
+          {/* Buttons: your actions on your turn, pre-actions while you wait. Same place either way. */}
+          <div className="grid h-12 shrink-0 grid-cols-3 gap-2 sm:gap-3 dock:h-auto dock:grid-cols-2 dock:gap-2">
+            {isMyTurn && avail ? (
+              <>
+                <button
+                  type="button"
+                  disabled={actionsLocked}
+                  onClick={() => handleActionClick("fold")}
+                  className={`rounded-2xl border border-slate-700 bg-slate-800 text-sm font-bold text-rose-300 hover:bg-rose-950/60 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base dock:h-12${pendingRing("fold")}`}
+                >
+                  {pending?.type === "fold"
+                    ? "弃牌…"
+                    : `弃牌${remainSec !== null ? ` (${remainSec}s)` : ""}`}
+                  <Kbd k="F" />
+                </button>
+                {avail.canCheck ? (
+                  <button
+                    type="button"
+                    disabled={actionsLocked}
+                    onClick={() => handleActionClick("check")}
+                    className={`rounded-2xl bg-sky-600 text-sm font-bold text-white hover:bg-sky-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base dock:h-12${pendingRing("check")}`}
+                  >
+                    {pending?.type === "check" ? "过牌…" : "过牌"}
+                    <Kbd k="C" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={actionsLocked}
+                    onClick={() => handleActionClick("call")}
+                    className={`rounded-2xl bg-emerald-600 px-1 text-sm font-bold text-white hover:bg-emerald-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base dock:h-12${pendingRing("call")}`}
+                  >
+                    {avail.isAllInCall
+                      ? `跟注 All-in (${avail.callAmount})`
+                      : `跟注 ${avail.callAmount}`}
+                    {pending?.type === "call" ? "…" : ""}
+                    <Kbd k="C" />
+                  </button>
+                )}
+                {avail.canBet || avail.canRaise ? (
+                  <button
+                    type="button"
+                    disabled={actionsLocked}
+                    onClick={() => handleActionClick(avail.canBet ? "bet" : "raise", raiseTo)}
+                    className={`rounded-2xl bg-amber-500 px-1 text-sm font-extrabold text-slate-950 hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 sm:text-base dock:col-span-2 dock:h-12${pendingRing("bet", "raise")}`}
+                  >
+                    {pending && (pending.type === "bet" || pending.type === "raise")
+                      ? `${pending.label}…`
+                      : raiseTo >= avail.maxBetOrRaiseTo
+                        ? `All-in ${avail.maxBetOrRaiseTo}`
+                        : avail.canBet
+                          ? `下注 ${raiseTo}`
+                          : `加注至 ${raiseTo}`}
+                    <Kbd k="R" />
+                  </button>
+                ) : (
+                  <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/60 text-sm text-slate-500 dock:col-span-2 dock:h-12">
+                    不可加注
+                  </div>
+                )}
+              </>
+            ) : isHost && canModifyBetweenHands ? (
+              <button
+                type="button"
+                disabled={
+                  state.players.filter(
+                    (p) => p.chips > 0 && p.status !== "sitting_out" && !p.leaving,
+                  ).length < 2
+                }
+                onClick={() => onStartGame(state.handNumber)}
+                className="col-span-3 inline-flex items-center justify-center gap-2 rounded-2xl bg-amber-500 text-sm font-bold text-slate-950 shadow-lg hover:bg-amber-400 active:scale-[0.98] disabled:opacity-40 sm:text-base dock:col-span-2 dock:h-12"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                {state.handNumber === 0 ? "开始发牌" : "立即下一局"}
+              </button>
+            ) : canPreAct || preActionExecuting ? (
+              (
+                [
+                  { kind: "check_fold" },
+                  myToCall === 0 ? { kind: "check" } : { kind: "call", amount: myToCall },
+                  { kind: "call_any" },
+                ] as PreAction[]
+              ).map((pre) => {
+                const selected = isSamePreAction(
+                  preActionExecuting ? (state.myPreAction ?? null) : shownPreAction,
+                  pre,
+                );
+                return (
+                  <button
+                    key={pre.kind}
+                    type="button"
+                    disabled={!socketConnected || preActionExecuting}
+                    onClick={() => togglePreAction(pre)}
+                    title="预选操作：轮到你时由服务器立即执行，省去一次网络往返"
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-1.5 text-xs font-semibold transition disabled:opacity-50 sm:gap-2 sm:text-sm dock:h-11 ${
+                      pre.kind === "call_any" ? "dock:col-span-2" : ""
+                    } ${
+                      selected
+                        ? "border-sky-400 bg-sky-600/35 text-sky-100"
+                        : "border-slate-700 bg-slate-800/70 text-slate-300 hover:bg-slate-700"
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        selected ? "border-sky-300 bg-sky-400 text-slate-950" : "border-slate-500"
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3" />}
+                    </span>
+                    {PRE_ACTION_LABELS[pre.kind]}
+                    {pre.kind === "call" ? ` ${pre.amount}` : ""}
+                    {selected && preActionExecuting ? " · 执行中…" : ""}
+                  </button>
+                );
+              })
+            ) : null}
+          </div>
+        </div>
+      </footer>
 
       {showLedger && (
         <LedgerModal
