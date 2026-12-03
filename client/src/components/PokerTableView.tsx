@@ -16,6 +16,8 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import type {
   ActionType,
@@ -31,6 +33,8 @@ import { sfx } from "../utils/sound";
 
 interface PokerTableViewProps {
   state: RoomStateView;
+  socketConnected: boolean;
+  rttMs: number | null;
   onStartGame: () => void;
   onRestartGame: () => void;
   onTogglePause: () => void;
@@ -126,6 +130,8 @@ const DECK_COLOR_KEY = "holdem_four_color_v1";
 
 export function PokerTableView({
   state,
+  socketConnected,
+  rttMs,
   onStartGame,
   onRestartGame,
   onTogglePause,
@@ -357,6 +363,26 @@ export function PokerTableView({
                 第 {state.handNumber} 局
               </span>
             )}
+            {!socketConnected ? (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-xs font-semibold text-rose-200 animate-pulse">
+                <WifiOff className="h-3.5 w-3.5" />
+                重连中...
+              </span>
+            ) : rttMs !== null ? (
+              <span
+                title="当前到服务器往返延迟 (RTT)"
+                className={`inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2 py-1 text-xs font-mono ${
+                  rttMs < 120
+                    ? "text-emerald-300"
+                    : rttMs < 280
+                      ? "text-amber-300"
+                      : "text-rose-300"
+                }`}
+              >
+                <Wifi className="h-3.5 w-3.5" />
+                {rttMs}ms
+              </span>
+            ) : null}
           </div>
         </div>
 

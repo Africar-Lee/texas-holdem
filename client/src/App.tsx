@@ -21,6 +21,8 @@ import { PokerTableView } from "./components/PokerTableView";
 export function App() {
   const [roomState, setRoomState] = useState<RoomStateView | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [socketConnected, setSocketConnected] = useState(socket.connected);
+  const [rttMs, setRttMs] = useState<number | null>(null);
   const [error, setError] = useState<string | undefined>();
   const [toast, setToast] = useState<string | undefined>();
 
@@ -36,21 +38,43 @@ export function App() {
     }, 3000);
   }, []);
 
-  // Attempt seamless reconnect on socket connect/reconnect
+  // Attempt seamless reconnect on socket connect/reconnect with transient-error protection
   useEffect(() => {
+    let retryTimer: number | undefined;
+
     const attemptReconnect = () => {
       const s = loadSavedSession();
       if (!s) return;
-      socket.emit(
-        "room:reconnect",
-        { roomCode: s.roomCode, sessionToken: s.sessionToken },
-        (res: AuthSessionAck) => {
-          if (!res.ok) {
-            clearSession();
-            setRoomState(null);
-          }
-        },
-      );
+      socket
+        .timeout(12000)
+        .emit(
+          "room:reconnect",
+          { roomCode: s.roomCode, sessionToken: s.sessionToken },
+          (err: unknown, res: AuthSessionAck) => {
+            if (err) {
+              // Network timeout or transient glitch — retry without wiping session
+              if (socket.connected) {
+                retryTimer = window.setTimeout(attemptReconnect, 1500);
+              }
+              return;
+            }
+            if (!res?.ok) {
+              clearSession();
+              setRoomState(null);
+            }
+          },
+        );
+    };
+
+    const onConnect = () => {
+      setSocketConnected(true);
+      if (!socket.recovered) {
+        attemptReconnect();
+      }
+    };
+
+    const onDisconnect = () => {
+      setSocketConnected(false);
     };
 
     const onState = (next: RoomStateView) => {
@@ -69,61 +93,103 @@ export function App() {
       setError(payload?.reason ?? "你在其他页面重新连接了房间");
     };
 
-    socket.on("connect", attemptReconnect);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
     socket.on("room:state", onState);
     socket.on("room:kicked", onKicked);
     socket.on("room:replaced", onReplaced);
 
     if (socket.connected) {
-      attemptReconnect();
+      onConnect();
     }
 
     return () => {
-      socket.off("connect", attemptReconnect);
+      if (retryTimer) window.clearTimeout(retryTimer);
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
       socket.off("room:state", onState);
       socket.off("room:kicked", onKicked);
       socket.off("room:replaced", onReplaced);
     };
   }, []);
 
+  // Measure RTT latency periodically when inside a room
+  useEffect(() => {
+    if (!roomState || !socketConnected) return;
+
+    const measurePing = () => {
+      if (!socket.connected) return;
+      const start = performance.now();
+      socket.timeout(8000).emit("net:ping", (err: unknown) => {
+        if (!err) {
+          setRttMs(Math.round(performance.now() - start));
+        }
+      });
+    };
+
+    measurePing();
+    const id = window.setInterval(measurePing, 8000);
+    return () => window.clearInterval(id);
+  }, [Boolean(roomState), socketConnected]);
+
   const handleCreate = (payload: CreateRoomPayload) => {
     setConnecting(true);
     setError(undefined);
-    socket.emit("room:create", payload, (res: AuthSessionAck) => {
-      setConnecting(false);
-      if (!res.ok || !res.roomCode || !res.sessionToken) {
-        setError(res.error ?? "创建房间失败");
-        return;
-      }
-      saveSession({
-        roomCode: res.roomCode,
-        sessionToken: res.sessionToken,
-        nickname: payload.nickname,
+    socket
+      .timeout(15000)
+      .emit("room:create", payload, (err: unknown, res: AuthSessionAck) => {
+        setConnecting(false);
+        if (err) {
+          setError("连接服务器超时，请检查网络后重试");
+          return;
+        }
+        if (!res?.ok || !res.roomCode || !res.sessionToken) {
+          setError(res?.error ?? "创建房间失败");
+          return;
+        }
+        saveSession({
+          roomCode: res.roomCode,
+          sessionToken: res.sessionToken,
+          nickname: payload.nickname,
+        });
+        window.history.replaceState(null, "", `?room=${res.roomCode}`);
       });
-      window.history.replaceState(null, "", `?room=${res.roomCode}`);
-    });
   };
 
   const handleJoin = (payload: JoinRoomPayload) => {
     setConnecting(true);
     setError(undefined);
-    socket.emit("room:join", payload, (res: AuthSessionAck) => {
-      setConnecting(false);
-      if (!res.ok || !res.roomCode || !res.sessionToken) {
-        setError(res.error ?? "加入房间失败");
-        return;
-      }
-      saveSession({
-        roomCode: res.roomCode,
-        sessionToken: res.sessionToken,
-        nickname: payload.nickname,
+    socket
+      .timeout(15000)
+      .emit("room:join", payload, (err: unknown, res: AuthSessionAck) => {
+        setConnecting(false);
+        if (err) {
+          setError("连接服务器超时，请检查网络后重试");
+          return;
+        }
+        if (!res?.ok || !res.roomCode || !res.sessionToken) {
+          setError(res?.error ?? "加入房间失败");
+          return;
+        }
+        saveSession({
+          roomCode: res.roomCode,
+          sessionToken: res.sessionToken,
+          nickname: payload.nickname,
+        });
+        window.history.replaceState(null, "", `?room=${res.roomCode}`);
       });
-      window.history.replaceState(null, "", `?room=${res.roomCode}`);
-    });
   };
 
   const emitChecked = (event: string, payload?: unknown) => {
-    socket.emit(event, payload, (res: BasicAck) => {
+    if (!socket.connected) {
+      showToast("当前网络断开，正在自动重连...");
+      return;
+    }
+    socket.timeout(10000).emit(event, payload, (err: unknown, res: BasicAck) => {
+      if (err) {
+        showToast("网络延迟较高，请求响应超时，请稍候");
+        return;
+      }
       if (!res?.ok && res?.error) {
         showToast(res.error);
       }
@@ -131,7 +197,13 @@ export function App() {
   };
 
   const handleLeave = () => {
-    socket.emit("room:leave", {}, () => {
+    if (!socket.connected) {
+      clearSession();
+      setRoomState(null);
+      window.history.replaceState(null, "", "/");
+      return;
+    }
+    socket.timeout(5000).emit("room:leave", {}, () => {
       clearSession();
       setRoomState(null);
       window.history.replaceState(null, "", "/");
@@ -165,6 +237,8 @@ export function App() {
       {roomState ? (
         <PokerTableView
           state={roomState}
+          socketConnected={socketConnected}
+          rttMs={rttMs}
           onStartGame={() => emitChecked("game:start")}
           onRestartGame={() => emitChecked("game:restart")}
           onTogglePause={() => emitChecked("game:toggle_pause")}

@@ -72,6 +72,21 @@ export class RoomManager {
   }
 
   public registerSocket(socket: Socket): void {
+    // Handle Socket.IO v4 connectionStateRecovery seamless resume
+    if (socket.recovered) {
+      const meta = this.socketMeta.get(socket.id);
+      if (meta) {
+        const ctx = this.rooms.get(meta.roomCode);
+        const player = ctx?.table.getPlayer(meta.playerId);
+        if (ctx && player) {
+          player.connected = true;
+          ctx.playerSockets.set(meta.playerId, socket.id);
+          ctx.lastActivityAt = Date.now();
+          this.broadcastRoom(ctx);
+        }
+      }
+    }
+
     socket.on(
       "room:create",
       (payload: CreateRoomPayload, cb?: (res: AuthSessionAck) => void) => {

@@ -34,7 +34,7 @@ export function Lobby({
   const [enableBlindEscalation, setEnableBlindEscalation] = useState(false);
   const [blindEscalationHands, setBlindEscalationHands] = useState(10);
   const [allowRebuy, setAllowRebuy] = useState(true);
-  const [actionTimeoutSec, setActionTimeoutSec] = useState(30);
+  const [actionTimeoutSec, setActionTimeoutSec] = useState(45);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

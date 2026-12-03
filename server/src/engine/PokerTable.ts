@@ -124,8 +124,8 @@ export class PokerTable {
       text,
       kind,
     });
-    if (this.logs.length > 80) {
-      this.logs = this.logs.slice(-80);
+    if (this.logs.length > 25) {
+      this.logs = this.logs.slice(-25);
     }
   }
 

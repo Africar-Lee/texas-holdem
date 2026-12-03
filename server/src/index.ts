@@ -31,13 +31,21 @@ export async function createAppServer(options?: {
       process.env.NODE_ENV === "production"
         ? undefined
         : { origin: "*", methods: ["GET", "POST"] },
-    pingInterval: 15000,
-    pingTimeout: 20000,
+    pingInterval: 25000,
+    pingTimeout: 60000,
+    connectTimeout: 45000,
+    connectionStateRecovery: {
+      maxDisconnectionDuration: 2 * 60 * 1000,
+      skipMiddlewares: true,
+    },
     perMessageDeflate: false, // saves CPU/RAM on 2C2G servers
   });
 
   const roomManager = new RoomManager(io, ledger, options?.botDelayMs);
   io.on("connection", (socket) => {
+    socket.on("net:ping", (cb?: () => void) => {
+      cb?.();
+    });
     roomManager.registerSocket(socket);
   });
 

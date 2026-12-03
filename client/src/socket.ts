@@ -39,7 +39,9 @@ export function clearSession(): void {
 export const socket: Socket = io({
   autoConnect: true,
   transports: ["websocket", "polling"],
+  timeout: 30000,
   reconnection: true,
-  reconnectionDelay: 800,
-  reconnectionDelayMax: 4000,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
+  reconnectionDelayMax: 5000,
 });
